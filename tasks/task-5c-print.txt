@@ -1,0 +1,8 @@
+Iteration 5c, print report only. Follow AGENTS.md, grep/sed only, surgical, harness /tmp, short final.
+Manager real-run evidence: report with 1 photo printed to PDF: photo appeared tiny on page 2 with NO watermark overlay, confirmed footer separated on page 2, large blank areas. GPS coords stored but never shown anywhere.
+DONE WHEN:
+1. Print CSS: report photos readable width (~60-80% page), watermark stamp overlay visible on printed photos using saved watermark settings (time/GPS-or-定位未开启/equipment/job), original unchanged.
+2. Footer 已确认/本报告由AI辅助整理 stays with report end, no orphan blank page; report fits sensibly.
+3. Watermark screen: toggles 水印开关 Watermark on/off and 隐藏GPS Hide GPS on export; settings persist and affect print.
+4. Timeline record with GPS shows coordinates + accuracy small text.
+5. node --check + extraction harness pass; sample flow unchanged.

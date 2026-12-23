@@ -1,0 +1,24 @@
+Goal
+Fix the two confirmed data-loss paths found by external review (Duck.ai / GPT-6 Luna, 20 Dec 2026) and verified by the manager in the actual source. This is an MVP; keep scope to these P0s only.
+
+Context (verified in work/index.html, not just the review)
+1. `async function save(){try{await persist();pending=false;...}catch(e){pending=true;...}}` swallows IndexedDB failures and resolves normally. Callers cannot tell saving failed:
+   - addRecord(): after `await save()` the note, photo selection and audioData are cleared regardless; the record then exists only in memory.
+   - generate() / confirmReview() proceed without checking persistence.
+   - Export/print/share readiness checks confirmed_at and unresolved items, but not `pending`, so an unsaved report can be exported.
+2. Migration in init(): `S={...S,...old}; await save(); localStorage.removeItem(K)` deletes the old localStorage copy even if the IndexedDB write failed.
+3. voice() uses window.SpeechRecognition / webkitSpeechRecognition, which may send audio to a browser/vendor service, so any "no network requests" claim in README/UI is unsafe unqualified.
+
+Constraints
+- Work only in this folder. Single-file app stays single-file, offline-first, no new dependencies.
+- Do not change extraction rules, layout, or Phase 2 stubs in this task.
+- AI only organises, never fabricates; originals preserved; source_ids intact.
+
+Done when
+- save() returns an explicit success/failure result (or rejects) and every caller checks it.
+- Capture form is cleared only after a confirmed durable write; on failure the entered note/photo/audio stay in place and a persistent unsaved-state warning is visible.
+- Confirm, export, print and share are blocked while `pending` is true or storage is unavailable, with a clear bilingual reason.
+- localStorage old copy is removed only after a confirmed successful IndexedDB transaction.
+- README and any UI text qualify the offline claim: browser speech recognition may use an online vendor service.
+- Extraction/UI harnesses still pass; report exact pass counts.
+- Final message itemises each fix. The manager will verify by really running the app in headless Chrome, including forcing a storage failure (blocked/quota) and checking the form is not cleared, export stays blocked, and the localStorage copy survives a failed migration. Claims must match that behaviour.

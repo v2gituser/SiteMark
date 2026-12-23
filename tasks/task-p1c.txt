@@ -1,0 +1,9 @@
+Goal: Fix 4 manager-verified defects in index.html. Actually edit; syntax-check; itemise. Single file, this folder only, do not regress P0 save behaviour / 19-check regression.
+
+Verified defects (real headless-Chrome run):
+1. Init storage warning invisible: init() sets #saveError but that element is inside a hidden view; on the Today screen with IndexedDB forced to fail, no warning shows. Move/add a persistent banner visible on every view when storageUnavailable/pending.
+2. 完整备份 / Full backup button click produced NO download. Make it download a JSON file containing full state (jobs, records incl. photo/audio/tags/GPS, settings). Test your download code path logically (Blob + a[download] click).
+3. Confirm footer shows 已确认 Confirmed · date time but NOT technician name even when #techName filled （阿强）. Store name at confirm and show who+when in footer/gate.
+4. Media limits not implemented: image >15MB must be rejected before decode with bilingual message keeping note text; audio auto-stop at 5 minutes; image decode failure clear bilingual message.
+
+Done when all 4 fixed. Manager re-runs: forced IDB failure warning on Today, backup download contents parsed, confirm footer with name, oversize image rejection, regression 19/19.

@@ -1,0 +1,27 @@
+You are building an MVP prototype in the current folder only. Do not read or write anything outside the current folder. Do not use the network and do not install packages.
+
+PRODUCT: 现场维修日志 / AI Field Service Log
+Equipment maintenance technicians should only do two things on site: take a photo and say one sentence. The app files photos, voice notes, time and location into today's Work Order, organises them into a Work Log (MVP) or Service Report (Phase 2), and exports PDF after technician confirmation. AI only organises, never fabricates. Watermark is optional and originals are always preserved.
+
+DELIVERABLE (keep it runnable offline, no build step, no external CDN):
+1. index.html - a complete single-file web app prototype (HTML/CSS/JS inline).
+2. README.md - how to open it, what is implemented, what is stubbed for Phase 2/3, and how the data model maps to the spec.
+
+MVP FEATURES TO IMPLEMENT IN THE PROTOTYPE:
+- Today screen: today's jobs list, one very large 开始记录 / Start button. Start a job quickly or with customer/site/equipment fields (equipment id, brand, model, serial).
+- Capture: photo via file/camera input (capture attribute), attach one voice/text note per photo, plus standalone voice/text notes. Voice: use Web Speech recognition if available and MediaRecorder if available, always with a manual transcript text fallback. Quick tags: 维修前 Before / 维修后 After / 故障 Fault / 零件 Part / 读数 Reading. Each record stores device time, optional GPS (geolocation API, can be off), accuracy, equipment id, tags, source id.
+- Organize: records grouped Job -> Equipment -> time. Timeline view with photo thumbnails, transcript, tag, time. Delete a record, move a record to another equipment (simple select is fine).
+- Generate Work Log: produce structured JSON with exactly this shape: summary, equipment[] {equipment_id, entries[] {time, text, source_ids}, readings[] {name, value, unit, source_ids}, parts_used[] {name, model, qty, source_ids}}, open_issues[] {text, severity, source_ids}, follow_ups[] {text, due, source_ids}, safety[] {text, source_ids}, needs_confirmation[] {field, reason, source_ids}.
+  Extraction must be deterministic and local (no fake AI calls): readings by regex for numbers with units (bar, psi, °C, A, V, kW, rpm, mm), parts from 换了/更换/replaced patterns keeping model numbers, open issues / follow-ups / safety from Chinese and English keywords （遗留， 未修复， 待订， 下次， 跟进， 漏电， 漏油， 安全， open, follow up, order, safety, leak...). Never invent facts: every generated line must carry source_ids pointing to real records. Numbers without units or incomplete part info go to needs_confirmation instead of being guessed. Keep the technician's English terms and model numbers as spoken.
+- Review: preview of the log with needs_confirmation items highlighted yellow; each must be confirmed, edited or deleted before formal export is enabled. Clicking a generated line highlights its source record(s) in the timeline. Generated text is editable.
+- Key items at the top of the log: 遗留问题 Open Issues, 待办 Follow-ups, 安全事项 Safety, 使用零件 Parts Used, 读数 Readings.
+- Watermark: optional overlay on export/preview only, original photo unchanged. Fields: date/time, GPS, equipment id / job id. Position (four corners), opacity adjustable, live preview on a photo.
+- Export: print/PDF via a clean print stylesheet (footer: 本报告由 AI 辅助整理，经技师确认 + confirmation time), download the structured JSON, and navigator.share when available.
+- Offline-first: persist jobs/records/log edits in localStorage. Include a 一键示例数据 / Load sample data button with a realistic bilingual maintenance scenario （压力 4.2 bar 正常， VFD 报 OC 故障， 换了 bearing 6205 两个， 遗留漏油问题待订密封件） so the whole flow can be tried without a camera. Also a clear-data button.
+- Field usability: main buttons at least 64px tall, single-hand friendly bottom action bar, high contrast, bilingual Chinese/English labels throughout, works on a phone-width screen and desktop.
+
+QUALITY BAR:
+- The app must actually work when index.html is opened in a browser: no console errors, sample data -> generate -> review -> export flow completes.
+- Verify your work: extract/check the inline JS syntax with node if available, and re-read the file for broken references.
+- Keep code organised with comments mapping sections to the spec （采集 Capture, 归集 Organize, 生成 Generate, 确认 Review, 导出 Export, 水印 Watermark).
+- In your final message, list the files created, how to open the app, the implemented flow, and what is intentionally stubbed (real ASR/LLM, server sync, QR/OCR, signature, Phase 2/3 items).

@@ -1,0 +1,14 @@
+Goal: Capture/voice UX polish + one extraction regression fix. Surgical edits only.
+
+Context (manager real-Chrome probe, 390x844):
+- Tag chips 维修前/维修后/故障/零件/读数 are only 33px tall; bottom nav buttons 48px. Too small for gloves. Primary buttons 74px good.
+- Voice: while recording, red "录音中 / Recording 1s" shows, but the talk button still says "点击说话 / Tap to talk" — unclear how to stop.
+- Regression from last iteration: sample sentence "换了 bearing 6205 两个，遗留漏油，待订密封件" no longer creates follow-up 待订密封件 (待订 pattern lost). Must restore without breaking 待客户确认停机时间 follow-up.
+
+Done-when:
+1. Tag chips >=52px tall, full chip tappable (label), clear selected state (filled + check or bold), spacing >=8px.
+2. Bottom nav >=56px tall, active tab clearly indicated.
+3. Voice recording state: button label switches to "停止 / Stop" with red/recording styling while recording, reverts after; elapsed seconds visible; transcript lands in the editable note field (already) with hint text that it can be edited before save. If Web Speech unavailable, show clear fallback message (manual input) instead of silent failure.
+4. Empty states: timeline with no records and report before generate show friendly bilingual guidance (check existing; improve only if missing/blank).
+5. 待订密封件 follow-up restored; all previous extraction cases still pass (流量 L/min, torque Nm, 明天/下周一 due, 漏气 High safety-only, 漏油 safety-only, negation).
+6. node --check passes. Final message short pass/fail per item. Manager re-runs real Chrome: measures chip/nav heights, clicks voice, screenshots.

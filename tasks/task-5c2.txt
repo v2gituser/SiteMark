@@ -1,0 +1,1 @@
+Continue iteration 5c remaining items only. You already added Watermark/Hide GPS controls. Now finish: print CSS photo size + watermark overlay on printed photos, footer not orphaned, timeline GPS coords+accuracy, settings persist and affect print. Follow AGENTS.md, grep/sed only, surgical, harness /tmp, short final with pass/fail per item. Do not redo controls.

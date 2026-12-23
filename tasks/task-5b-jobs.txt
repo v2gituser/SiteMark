@@ -1,0 +1,7 @@
+Iteration 5b, three items only. Follow AGENTS.md. Grep/sed only needed sections, surgical edits, harness /tmp, short final message.
+Manager real-run evidence: source chip tap jumps to timeline but NO visible highlight on source record; timeline has zero buttons (no delete/edit); 开始记录 always continues current job, no way to create a second job, so records from different customers cannot be separated.
+DONE WHEN:
+1. 工单 screen has 新建工单 / New job button creating a fresh blank job (today, no metadata) and going to capture; selecting jobs scopes timeline+report to that job only; switching back restores.
+2. Timeline each record: 编辑 Edit (transcript inline/prompt, persists, invalidates log) and 删除 Delete (confirm dialog, persists).
+3. Source chip tap: timeline record gets clearly visible highlight class (orange outline + pale background) persisting until next navigation, scrolled into view.
+4. node --check + extraction harness still pass; sample flow unchanged.

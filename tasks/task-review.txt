@@ -1,0 +1,10 @@
+You are an independent reviewer. Review only: do not modify, create or delete any files. Stay in the current folder.
+
+Review index.html and README.md in the current folder. This is an MVP prototype of 现场维修日志 / AI Field Service Log: equipment maintenance technicians take a photo and say one sentence; the app files records into a Work Order, organises them into a Work Log, technician confirms, exports PDF. AI only organises, never fabricates. Watermark optional, originals preserved. MVP scope: capture photo+voice, auto-organise Job->Equipment->time, Work Log template, key item extraction （遗留问题/待办/安全/零件/读数）, needs-confirmation yellow items, time/GPS watermark, PDF export, offline. Non-goals: full FSM/CMMS, AI diagnosis, supervisor approval flow. Success targets: record in <=5s, generate to submit <=2min, AI edit rate <=20%, factual error rate ~0.
+
+Produce a structured review with three sections:
+1. CODE REVIEW: correctness bugs, broken flows, edge cases, security (XSS, data loss), localStorage limits, extraction logic weaknesses. Cite file/line or function names. Run read-only checks if useful (node --check on extracted JS is allowed via /tmp).
+2. DESIGN REVIEW: field usability for gloved, one-handed, noisy, bright-light use; capture speed; information hierarchy; bilingual labels; review/confirm flow; visual design quality. Be specific about screens and buttons.
+3. PROJECT REVIEW: spec compliance (what MVP items are missing or stubbed), risks, what to validate with technicians, Phase 2 readiness, prioritised next iteration backlog (P0/P1/P2) with effort sense.
+
+End with: overall verdict in 2-3 sentences, top 5 fixes in priority order, and whether the sample flow （示例数据 -> 生成 -> 确认 -> 导出） truly completes. Be direct and specific; do not praise generically. This review will be compared with an independent reviewer's findings.

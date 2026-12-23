@@ -1,0 +1,13 @@
+Iteration 5, small scoped fixes. Follow AGENTS.md. Surgical edits only, harness in /tmp, short final message.
+
+GOAL: P1 polish verified by manager real-run (iteration 4 passed 19/19, PDF clean).
+CONTEXT: Attached screenshot review-evidence/11-watermark.png shows watermark screen with NO photo preview even after a photo was uploaded and saved; slider is small; text claims watermark shows on printed photos but manager could not verify any preview or printed watermark.
+CONSTRAINTS: single-file offline, bilingual, no raw keys/ids, unknown stays unknown.
+DONE WHEN:
+1. Watermark screen shows live preview using latest photo record (or sample photo), overlay text = time · GPS (or 定位未开启） · equipment · job, position 4 corners, opacity; controls big enough for gloves; settings persist.
+2. Printed/PDF report includes photo(s) with watermark overlay when enabled, readable size; toggle to hide GPS on export; toggle watermark on/off.
+3. Timeline records: delete and edit transcript actions (with confirm for delete), tags shown as separate chips with spacing.
+4. Source chip tap: jumps to timeline and visibly highlights the source record (outline/background) — manager will click it in real run.
+5. Job switching: creating/selecting a second job scopes timeline+report to that job only; switching back restores first job records. No cross-job contamination.
+6. Extraction harness in /tmp still passes sample + tricky sentence; node --check passes.
+Report pass/fail per item, honestly.

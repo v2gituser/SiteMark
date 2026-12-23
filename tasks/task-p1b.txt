@@ -1,0 +1,7 @@
+Goal: Implement these 3 fixes in index.html (MVP, single file, this folder only). Actually edit the file; do not just describe. Do not regress P0 save() behaviour or the 4 fixes just made (watermark preview, unassigned grouping, 未检测到 wording, init storage warning).
+
+1. Export: relabel existing JSON export 报告 JSON / Report JSON. Add 完整备份 / Full backup button downloading all state (jobs, records incl. photo/audio data, tags, GPS, settings) as JSON. Both blocked while save pending/storage unavailable, same as other exports.
+2. Media limits: image file >15MB rejected before decode with bilingual message, note text kept; audio recording auto-stops at 5 minutes; image decode failure shows clear bilingual message.
+3. Confirm snapshot: optional 技师姓名 / Technician name field on report screen; confirm stores name + confirmed_at; footer shows who/when. Editing/adding/deleting a record after confirmation marks report stale （已变更，需重新生成确认 / Changed — regenerate and re-confirm) and blocks export/print/share until regenerated and reconfirmed.
+
+Done when: edits saved, JS syntax checked, final message itemises each change. Manager verifies by real headless-Chrome run: backup download contents, oversize rejection, confirm footer, stale-after-edit export block, 19-check regression.

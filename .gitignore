@@ -1,0 +1,51 @@
+# Dependencies / 依赖
+node_modules/
+
+# Builder tool homes & config (contain credentials/config, never commit)
+codex-home/
+home/
+.codex/
+.claude/
+
+# Logs / 日志
+*.log
+logs/
+
+# Environment & secrets / 环境与密钥
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+auth.json
+credentials*.json
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*~
+
+# Generated exports & backups (may contain customer/GPS data)
+*.pdf
+backup*.json
+export*.json
+index-source.txt
+index-source.pdf
+README.pdf
+
+# Screenshots & review evidence
+shots/
+review-evidence/
+*.png
+!docs/*.png
+
+# Temp / cache
+tmp/
+temp/
+.cache/

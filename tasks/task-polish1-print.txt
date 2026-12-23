@@ -1,0 +1,18 @@
+Goal: Polish print/PDF output only in index.html. Surgical CSS/print-markup edits; do not touch extraction, capture, or storage logic.
+
+Context (manager verified in real headless Chrome, A4 PDF):
+- With a photo record, PDF is 3 pages; photo sits alone on page 3 with only the confirmed footer.
+- Watermark stamp on printed photo is a tiny black strip at top-left, text illegible at A4.
+- Print background is pale blue over whole page (wastes ink, looks unprofessional).
+- Report entries can split awkwardly across pages; header wraps mid-phrase.
+
+Constraints:
+- Single file, offline, no packages. Read only print CSS + report render sections (grep first). Keep edits small.
+- Screen UI must not regress.
+
+Done-when:
+1. Printed photo constrained (e.g. max-height ~70mm, width auto, object-fit contain) so a short report with one photo fits sensibly without a photo-only page; photo + stamp caption kept together (break-inside avoid).
+2. Stamp legible in print: larger font (>=11pt equivalent), high-contrast background, positioned as caption bar under or overlay bottom of photo, full text: time · GPS or GPS off · equipment · customer/site.
+3. Print background white; report text black; key-item left border retained.
+4. Entries/key-item rows break-inside: avoid; section headings keep with next row.
+5. node --check extracted JS passes; sample flow still works. Final message: short pass/fail per item. Manager will re-run real Chrome + PDF and inspect pages.
