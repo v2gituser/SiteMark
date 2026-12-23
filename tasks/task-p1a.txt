@@ -1,8 +1,0 @@
-Goal: Implement these 4 small fixes in index.html (MVP, single file, this folder only). Actually edit the file with your tools; do not just describe. Do not regress P0 save() behaviour.
-
-1. Watermark preview must respect settings.enabled: when watermark off, preview shows no stamp (match print behaviour).
-2. Blank equipment_id records must not collapse into one group in generateWorkLog: group unidentified records under 未分配 / Unassigned, separate from named equipment.
-3. Empty key-item sections: change 无 / None to 未检测到 / Not detected. Keep counts.
-4. If IndexedDB unavailable at init, show persistent bilingual storage warning immediately on load.
-
-Done when: edits saved, JS syntax checked (extract script, node --check), final message itemises each change with function names touched. Manager verifies by real headless-Chrome run incl. forced IDB failure.

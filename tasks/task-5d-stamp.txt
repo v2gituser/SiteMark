@@ -1,3 +1,0 @@
-Iteration 5d, print stamp only. Follow AGENTS.md, grep only stamp/print-photo/renderLog photo code, surgical.
-Manager PDF evidence: printed photo stamp reads only 现场照片 / Field photo, missing time/GPS/equipment/job; photo ~260px small on page 2.
-DONE: printed photo stamp text = record time HH:mm · GPS coords or 定位未开启 (respect Hide GPS) · equipment · customer/site; print photo width min(420px,90%); watermark off hides stamp. node --check passes. Short final.

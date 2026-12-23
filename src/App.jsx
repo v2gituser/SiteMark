@@ -1,0 +1,975 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { emptyState, loadState, saveState } from './lib/storage.js';
+import { equipmentLabel, localDate, makeId } from './lib/format.js';
+import { generateWorkLog } from './lib/extraction.js';
+import { mergeBackup, replaceWithBackup } from './lib/backup.js';
+import { isAIRefinerConfigured, refineEntriesOnline } from './lib/aiRefiner.js';
+import { createTranslator, getInitialLang, saveLang } from './lib/i18n.js';
+import JobsView from './components/JobsView.jsx';
+import WorkLogView from './components/WorkLogView.jsx';
+import ExportReportView from './components/ExportReportView.jsx';
+import PartEditorDialog from './components/PartEditorDialog.jsx';
+import NavDrawer from './components/NavDrawer.jsx';
+import SettingsView from './components/SettingsView.jsx';
+import WorkLogEditorView from './components/WorkLogEditorView.jsx';
+import JobDetailsView from './components/JobDetailsView.jsx';
+import RecycleBinView from './components/RecycleBinView.jsx';
+import ConfirmDialog from './components/ConfirmDialog.jsx';
+
+const AI_CONFIG = {
+  endpoint: import.meta.env.VITE_AI_REFINE_ENDPOINT || '',
+  apiKey: import.meta.env.VITE_AI_REFINE_KEY || '',
+};
+
+const CONTRAST_KEY = 'sitemark-contrast';
+const OWNER_KEY = 'sitemark-owner';
+
+function loadPref(key, fallback) {
+  try {
+    const val = window.localStorage.getItem(key);
+    return val !== null ? val : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function savePref(key, value) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch (_) {
+    // ignore storage quota/privacy errors
+  }
+}
+
+function createEmptyJob() {
+  return {
+    id: makeId(),
+    date: localDate(),
+    created: new Date().toISOString(),
+    customer: '',
+    site: '',
+    job_number: '',
+    equipment: { id: '', brand: '', model: '', serial: '' },
+  };
+}
+
+function downloadJson(data, filename) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export default function App() {
+  const [lang, setLang] = useState(getInitialLang);
+  const t = createTranslator(lang);
+
+  const [highContrast, setHighContrast] = useState(
+    () => loadPref(CONTRAST_KEY, 'normal') === 'high'
+  );
+  const [defaultOwner, setDefaultOwner] = useState(() => loadPref(OWNER_KEY, ''));
+
+  const [state, setState] = useState(emptyState);
+  const [view, setView] = useState('jobs');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [storageUnavailable, setStorageUnavailable] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [highlightedRecordId, setHighlightedRecordId] = useState(null);
+  const [editingRecord, setEditingRecord] = useState(null);
+  const [gpsEnabled, setGpsEnabled] = useState(false);
+  const [editingPart, setEditingPart] = useState(null);
+  const [confirmDialog, setConfirmDialog] = useState(null);
+  const [snackbar, setSnackbar] = useState(null);
+  const snackbarTimerRef = useRef(null);
+
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  const aiConfigured = isAIRefinerConfigured(AI_CONFIG);
+
+  const showToast = useCallback((message, opts = {}) => {
+    clearTimeout(snackbarTimerRef.current);
+    setSnackbar({
+      message,
+      variant: opts.variant || 'info',
+      undoRecord: opts.undoRecord || null,
+    });
+    snackbarTimerRef.current = setTimeout(() => {
+      setSnackbar(null);
+    }, opts.duration || 4000);
+  }, []);
+
+  useEffect(() => () => clearTimeout(snackbarTimerRef.current), []);
+
+  const handleSelectLang = (next) => {
+    if (next !== 'zh' && next !== 'en') return;
+    setLang(next);
+    saveLang(next);
+    document.documentElement.lang = next === 'zh' ? 'zh-CN' : 'en';
+  };
+
+  const handleToggleHighContrast = (enabled) => {
+    setHighContrast(enabled);
+    savePref(CONTRAST_KEY, enabled ? 'high' : 'normal');
+  };
+
+  const handleChangeDefaultOwner = (value) => {
+    setDefaultOwner(value);
+    savePref(OWNER_KEY, value);
+  };
+
+  useEffect(() => {
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    document.title = t('appTitle');
+  }, [lang, t]);
+
+  useEffect(() => {
+    document.documentElement.dataset.contrast = highContrast ? 'high' : 'normal';
+  }, [highContrast]);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [view]);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    loadState()
+      .then(({ state: loaded }) => {
+        if (!active) return;
+        const picked =
+          loaded.jobs.find((j) => j.id === loaded.currentJobId) ||
+          loaded.jobs.find((j) => j.date === localDate()) ||
+          loaded.jobs
+            .slice()
+            .sort((a, b) => (b.created || '').localeCompare(a.created || ''))[0] ||
+          null;
+        setState({
+          ...loaded,
+          currentJobId: picked?.id || null,
+        });
+      })
+      .catch((err) => {
+        if (!active) return;
+        setStorageUnavailable(true);
+        setSaveError(`${t('storageUnavailable')}: ${err.message}${t('recordsInMemory')}`);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const persist = useCallback(
+    async (nextState) => {
+      setState(nextState);
+      try {
+        await saveState(nextState);
+        setPending(false);
+        setStorageUnavailable(false);
+        setSaveError('');
+        return true;
+      } catch (err) {
+        setPending(true);
+        setStorageUnavailable(true);
+        setSaveError(`${t('saveFailed')}: ${err.message}`);
+        return false;
+      }
+    },
+    [t]
+  );
+
+  // Background AI refinement: runs automatically when online and an endpoint is configured
+  useEffect(() => {
+    if (!isOnline || !aiConfigured) return;
+    const queued = state.records.filter(
+      (r) => r.ai_status === 'queued' && (r.text || '').trim()
+    );
+    if (queued.length === 0) return;
+
+    let cancelled = false;
+    const queuedIds = new Set(queued.map((r) => r.id));
+
+    setState((prev) => ({
+      ...prev,
+      records: prev.records.map((r) =>
+        queuedIds.has(r.id) ? { ...r, ai_status: 'refining' } : r
+      ),
+    }));
+
+    refineEntriesOnline(queued, AI_CONFIG)
+      .then((refinedList) => {
+        if (cancelled || !refinedList) return;
+        const byId = new Map(refinedList.map((item) => [item.id, item]));
+        setState((prev) => {
+          const next = {
+            ...prev,
+            records: prev.records.map((r) => {
+              const hit = byId.get(r.id);
+              if (!hit) {
+                return queuedIds.has(r.id) ? { ...r, ai_status: 'local' } : r;
+              }
+              return {
+                ...r,
+                ai_status: 'refined',
+                ai_refined_text: hit.text || null,
+              };
+            }),
+          };
+          saveState(next).catch(() => {});
+          return next;
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setState((prev) => ({
+          ...prev,
+          records: prev.records.map((r) =>
+            queuedIds.has(r.id) ? { ...r, ai_status: 'error' } : r
+          ),
+        }));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnline, aiConfigured, state.records]);
+
+  const currentJob = state.jobs.find((j) => j.id === state.currentJobId) || null;
+  const currentRecords = state.records.filter((r) => r.job_id === currentJob?.id);
+
+  const currentJobSubtitle = currentJob
+    ? [currentJob.customer, currentJob.site, equipmentLabel(currentJob.equipment)]
+        .filter(Boolean)
+        .join(' · ') || currentJob.date
+    : t('noJobSelectedHint');
+
+  const handleNewJob = () => {
+    const job = createEmptyJob();
+    persist({
+      ...state,
+      jobs: [...state.jobs, job],
+      currentJobId: job.id,
+      log: null,
+    });
+    setView('worklog');
+  };
+
+  const handleStartWorkLog = () => {
+    let job = currentJob || state.jobs.find((j) => j.date === localDate());
+    let jobs = state.jobs;
+    if (!job) {
+      job = createEmptyJob();
+      jobs = [...jobs, job];
+    }
+    persist({ ...state, jobs, currentJobId: job.id });
+    setView('worklog');
+  };
+
+  const handleSelectJob = (jobId) => {
+    persist({
+      ...state,
+      currentJobId: jobId,
+      log: state.log?.job_id === jobId ? state.log : null,
+    });
+    setView('worklog');
+  };
+
+  const applyJobMeta = (job, meta) => ({
+    ...job,
+    customer: meta.customer.trim(),
+    site: meta.site.trim(),
+    job_number: meta.jobNumber.trim(),
+    equipment: {
+      ...job.equipment,
+      id: meta.equipmentId.trim(),
+      brand: meta.brand.trim(),
+      model: meta.model.trim(),
+      serial: meta.serial.trim(),
+    },
+  });
+
+  const handleSaveJobMeta = (meta) => {
+    if (!currentJob) return;
+    const updatedJob = applyJobMeta(currentJob, meta);
+    persist({
+      ...state,
+      jobs: state.jobs.map((j) => (j.id === updatedJob.id ? updatedJob : j)),
+      log: null,
+    });
+    navigator.vibrate?.(25);
+    showToast(t('detailsSavedMsg'), { variant: 'success' });
+  };
+
+  const handleSaveEntry = async ({ id, text, image, audio, gps, tags }) => {
+    let job = currentJob || state.jobs.find((j) => j.date === localDate());
+    let jobs = state.jobs;
+    if (!job) {
+      job = createEmptyJob();
+      jobs = [...jobs, job];
+    }
+
+    if (id) {
+      const nextRecords = state.records.map((r) =>
+        r.id === id
+          ? {
+              ...r,
+              text,
+              image,
+              audio,
+              gps,
+              tags,
+              ai_status: aiConfigured && text.trim() ? 'queued' : 'local',
+              ai_refined_text: r.text === text ? r.ai_refined_text || null : null,
+            }
+          : r
+      );
+      const ok = await persist({
+        ...state,
+        jobs,
+        records: nextRecords,
+        currentJobId: job.id,
+        log: null,
+      });
+      if (ok) {
+        setEditingRecord(null);
+        setView('worklog');
+        navigator.vibrate?.(30);
+        showToast(isOnline ? t('savedLocallyToast') : t('savedOfflineToast'), {
+          variant: 'success',
+        });
+      }
+      return ok;
+    }
+
+    const rec = {
+      id: makeId(),
+      source_id: `src-${makeId()}`,
+      job_id: job.id,
+      customer: job.customer,
+      site: job.site,
+      equipment_id: job.equipment.id,
+      equipment: { ...job.equipment },
+      time: new Date().toISOString(),
+      text,
+      image,
+      audio,
+      gps,
+      tags,
+      ai_status: aiConfigured && text.trim() ? 'queued' : 'local',
+    };
+
+    const ok = await persist({
+      ...state,
+      jobs,
+      records: [...state.records, rec],
+      currentJobId: job.id,
+      log: null,
+    });
+    if (ok) {
+      setEditingRecord(null);
+      setView('worklog');
+      navigator.vibrate?.(30);
+      showToast(isOnline ? t('savedLocallyToast') : t('savedOfflineToast'), {
+        variant: 'success',
+      });
+    }
+    return ok;
+  };
+
+  const handleNewEntry = () => {
+    setEditingRecord(null);
+    setView('editor');
+  };
+
+  const handleEditRecord = (recordId) => {
+    const rec = state.records.find((r) => r.id === recordId);
+    if (!rec) return;
+    setEditingRecord(rec);
+    setView('editor');
+  };
+
+  const handleDeleteRecord = (recordId) => {
+    const deleted = state.records.find((r) => r.id === recordId);
+    if (!deleted) return;
+    setConfirmDialog({
+      title: t('deleteBtn'),
+      message: t('confirmDeleteEntry'),
+      confirmLabel: t('deleteBtn'),
+      danger: true,
+      onConfirm: () => {
+        const trashedItem = { ...deleted, deleted_at: new Date().toISOString() };
+        persist({
+          ...state,
+          records: state.records.filter((r) => r.id !== recordId),
+          trash: [trashedItem, ...(state.trash || [])],
+          log: null,
+        });
+        setEditingRecord(null);
+        setView('worklog');
+        showToast(t('deletedToast'), {
+          variant: 'info',
+          undoRecord: trashedItem,
+          duration: 5000,
+        });
+      },
+    });
+  };
+
+  const handleRestoreFromTrash = (recordId) => {
+    const item = (state.trash || []).find((r) => r.id === recordId);
+    if (!item) return;
+    const { deleted_at, ...restored } = item;
+    let jobs = state.jobs;
+    let currentJobId = state.currentJobId;
+    if (!jobs.some((j) => j.id === restored.job_id)) {
+      const recreatedJob = {
+        id: restored.job_id || makeId(),
+        date: localDate(restored.time),
+        created: new Date().toISOString(),
+        customer: restored.customer || '',
+        site: restored.site || '',
+        job_number: '',
+        equipment: restored.equipment || {
+          id: restored.equipment_id || '',
+          brand: '',
+          model: '',
+          serial: '',
+        },
+      };
+      restored.job_id = recreatedJob.id;
+      jobs = [...jobs, recreatedJob];
+      if (!currentJobId) currentJobId = recreatedJob.id;
+    }
+    persist({
+      ...state,
+      jobs,
+      records: [...state.records, restored],
+      trash: (state.trash || []).filter((r) => r.id !== recordId),
+      currentJobId,
+      log: null,
+    });
+    navigator.vibrate?.(25);
+    showToast(t('restoredToast'), { variant: 'success' });
+  };
+
+  const handleDeleteForever = (recordId) => {
+    persist({
+      ...state,
+      trash: (state.trash || []).filter((r) => r.id !== recordId),
+    });
+  };
+
+  const handleEmptyBin = () => {
+    persist({
+      ...state,
+      trash: [],
+    });
+  };
+
+  const handleUndoDelete = () => {
+    if (!snackbar?.undoRecord) return;
+    const targetId = snackbar.undoRecord.id;
+    clearTimeout(snackbarTimerRef.current);
+    setSnackbar(null);
+    handleRestoreFromTrash(targetId);
+  };
+
+  const handleGenerate = () => {
+    if (!currentJob) return;
+    const log = generateWorkLog(currentRecords);
+    log.job_id = currentJob.id;
+    log.job = { ...currentJob, equipment: { ...currentJob.equipment } };
+    persist({ ...state, log });
+  };
+
+  const handleConfirm = async (confirmedBy) => {
+    if (!state.log || state.log.needs_confirmation.length || pending || storageUnavailable) {
+      return;
+    }
+    const nextLog = {
+      ...state.log,
+      confirmed_at: new Date().toISOString(),
+      confirmed_by: confirmedBy,
+    };
+    const ok = await persist({ ...state, log: nextLog });
+    if (!ok) {
+      setState((prev) => {
+        if (!prev.log) return prev;
+        const copy = { ...prev.log };
+        delete copy.confirmed_at;
+        return { ...prev, log: copy };
+      });
+    } else {
+      navigator.vibrate?.(30);
+    }
+  };
+
+  const handleResolveItem = (index, action, payload) => {
+    if (!state.log) return;
+    const nextLog = structuredClone(state.log);
+    const item = nextLog.needs_confirmation[index];
+    if (!item) return;
+
+    const findTarget = () => {
+      const values = nextLog.equipment.flatMap((e) => e[item.field] || []);
+      return (
+        values.find((x) => x.entry_id === item.target_id) ||
+        (!item.target_id
+          ? values.find((x) => item.source_ids?.some((s) => x.source_ids.includes(s)))
+          : null)
+      );
+    };
+
+    const target = findTarget();
+    if (action === 'delete') {
+      for (const e of nextLog.equipment) {
+        e[item.field] = (e[item.field] || []).filter((x) => x !== target);
+      }
+    } else if (action === 'edit' && target) {
+      if (item.field === 'readings') {
+        target.unit = payload.unit;
+        target.status = 'ok';
+      } else {
+        target.qty = payload.qty;
+        target.model = payload.model;
+        target.quantity_basis = 'technician_confirmed';
+        delete target.quantity_note;
+        delete target.quantity_note_key;
+      }
+    } else if (target) {
+      target.status = 'confirmed';
+      target.confirmed_unknown = true;
+    }
+
+    nextLog.needs_confirmation.splice(index, 1);
+    nextLog.audit = nextLog.audit || [];
+    nextLog.audit.push({
+      action,
+      time: new Date().toISOString(),
+      item: item.text,
+      target_id: item.target_id,
+    });
+    delete nextLog.confirmed_at;
+    persist({ ...state, log: nextLog });
+  };
+
+  const handleSavePartEdit = (entryId, qty, model) => {
+    if (!state.log) return;
+    const nextLog = structuredClone(state.log);
+    const part = nextLog.equipment
+      .flatMap((e) => e.parts_used)
+      .find((x) => x.entry_id === entryId);
+    if (part) {
+      part.qty = qty;
+      part.model = model;
+      part.quantity_basis = 'technician_confirmed';
+      delete part.quantity_note;
+      delete part.quantity_note_key;
+    }
+    nextLog.needs_confirmation = nextLog.needs_confirmation.filter(
+      (x) => x.target_id !== entryId
+    );
+    nextLog.audit = nextLog.audit || [];
+    nextLog.audit.push({
+      action: 'edit',
+      target_id: entryId,
+      time: new Date().toISOString(),
+      item: part?.name || '',
+    });
+    delete nextLog.confirmed_at;
+    setEditingPart(null);
+    persist({ ...state, log: nextLog });
+  };
+
+  const handleJumpToSource = (recordId) => {
+    setView('worklog');
+    setHighlightedRecordId(recordId);
+    setTimeout(() => setHighlightedRecordId(null), 3500);
+  };
+
+  const handleDownloadReport = () => {
+    if (!state.log?.confirmed_at || state.log.needs_confirmation.length || pending || storageUnavailable) {
+      return;
+    }
+    downloadJson(state.log, 'work-log-report.json');
+  };
+
+  const handleDownloadBackup = () => {
+    downloadJson(
+      {
+        jobs: state.jobs,
+        records: state.records,
+        trash: state.trash || [],
+        log: state.log,
+        settings: {
+          watermark: state.watermark || null,
+          currentJobId: state.currentJobId,
+        },
+      },
+      'sitemark-backup.json'
+    );
+  };
+
+  const handleRestoreBackup = async (backup, mode) => {
+    const result =
+      mode === 'replace'
+        ? replaceWithBackup(backup)
+        : mergeBackup(state, backup);
+    const ok = await persist(result.state);
+    return { ...result, ok };
+  };
+
+  const handleShare = () => {
+    if (!state.log?.confirmed_at || state.log.needs_confirmation.length || pending || storageUnavailable) {
+      return;
+    }
+    const text = [
+      state.log.summary_count != null
+        ? t('localSummary', { count: state.log.summary_count })
+        : state.log.summary,
+      ...state.log.open_issues.map((x) => x.text),
+      ...state.log.follow_ups.map((x) => x.text),
+      ...state.log.safety.map((x) => x.text),
+    ].join('\n');
+    if (navigator.share) {
+      navigator.share({ text }).catch(() => {});
+    } else {
+      window.prompt(t('sharePrompt'), text);
+    }
+  };
+
+  const handleChangeWatermark = (watermark) => {
+    persist({ ...state, watermark });
+  };
+
+  const loadSampleNow = () => {
+    const job = {
+      id: 'sample',
+      date: localDate(),
+      created: new Date().toISOString(),
+      customer: lang === 'zh' ? '华东制造' : 'East Manufacturing',
+      site: 'Line 2',
+      job_number: '',
+      equipment: { id: 'PUMP-01', brand: '', model: '', serial: '' },
+    };
+    const texts =
+      lang === 'zh'
+        ? ['压力 4.2 bar 正常', '换了 bearing 6205 两个，遗留漏油，待订密封件']
+        : ['pressure 4.2 bar normal', 'replaced bearing 6205 2 pcs, oil leak, follow up seal'];
+    const records = texts.map((text, i) => ({
+      id: `r${i}`,
+      source_id: `src-r${i}`,
+      job_id: job.id,
+      customer: job.customer,
+      site: job.site,
+      equipment_id: job.equipment.id,
+      equipment: { ...job.equipment },
+      time: new Date().toISOString(),
+      text,
+      tags: i ? ['零件', '故障'] : ['读数'],
+      image: null,
+      ai_status: 'local',
+    }));
+    persist({
+      ...state,
+      jobs: [job],
+      records,
+      currentJobId: job.id,
+      log: null,
+    });
+    setView('worklog');
+  };
+
+  const handleLoadSample = () => {
+    if (state.records.length > 0) {
+      setConfirmDialog({
+        title: t('loadSampleBtn'),
+        message: t('confirmReplaceSample'),
+        confirmLabel: t('loadSampleBtn'),
+        danger: true,
+        onConfirm: loadSampleNow,
+      });
+      return;
+    }
+    loadSampleNow();
+  };
+
+  const handleDeleteJob = (jobId) => {
+    const now = new Date().toISOString();
+    const removedRecords = state.records
+      .filter((r) => r.job_id === jobId)
+      .map((r) => ({ ...r, deleted_at: now }));
+    const remainingJobs = state.jobs.filter((j) => j.id !== jobId);
+    const remainingRecords = state.records.filter((r) => r.job_id !== jobId);
+    const nextJobId =
+      state.currentJobId === jobId
+        ? remainingJobs[0]?.id || null
+        : state.currentJobId;
+    persist({
+      ...state,
+      jobs: remainingJobs,
+      records: remainingRecords,
+      trash: [...removedRecords, ...(state.trash || [])],
+      currentJobId: nextJobId,
+      log: state.log?.job_id === jobId ? null : state.log,
+    });
+    setView('jobs');
+    showToast(t('jobDeletedToast'), { variant: 'info' });
+  };
+
+  const handleClearData = () => {
+    persist(emptyState());
+    setView('jobs');
+  };
+
+  const tabs = [
+    [
+      'jobs',
+      t('tabJobs'),
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+      </svg>,
+    ],
+    [
+      'worklog',
+      t('tabWorkLog'),
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
+      </svg>,
+    ],
+    [
+      'export',
+      t('tabExport'),
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+      </svg>,
+    ],
+  ];
+
+  // Dedicated full-screen Editor hides global Top App Bar and Bottom Nav
+  if (view === 'editor') {
+    return (
+      <>
+        <WorkLogEditorView
+          initialRecord={editingRecord}
+          lang={lang}
+          gpsEnabled={gpsEnabled}
+          saveError={saveError}
+          onSave={handleSaveEntry}
+          onDelete={handleDeleteRecord}
+          onRequestConfirm={setConfirmDialog}
+          onCancel={() => {
+            setEditingRecord(null);
+            setView('worklog');
+          }}
+        />
+        <ConfirmDialog
+          dialog={confirmDialog}
+          lang={lang}
+          onClose={() => setConfirmDialog(null)}
+        />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <header className="top-app-bar">
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={t('menuLabel')}
+          onClick={() => setDrawerOpen(true)}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 6h16M4 12h16M4 18h16" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          className="header-title-btn"
+          onClick={() => setView('jobs')}
+        >
+          <h1>{t('appTitle')}</h1>
+          <div className="header-sub">{currentJobSubtitle}</div>
+        </button>
+        <div className={`net-pill${isOnline ? '' : ' offline'}`} role="status">
+          {isOnline ? t('online') : t('offline')}
+        </div>
+      </header>
+
+      <NavDrawer
+        open={drawerOpen}
+        activeView={view}
+        tabs={tabs}
+        trashCount={(state.trash || []).length}
+        lang={lang}
+        onSelectView={setView}
+        onClose={() => setDrawerOpen(false)}
+      />
+
+      <main>
+        {(pending || storageUnavailable) && (
+          <div className="storage-banner" role="alert" aria-live="polite">
+            <div className="error">
+              {storageUnavailable ? t('storageUnavailable') : t('savePending')}
+              {t('recordsInMemory')}{' '}
+              <button type="button" onClick={() => persist(state)}>
+                {t('retry')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {view === 'jobs' && (
+          <JobsView
+            jobs={state.jobs}
+            records={state.records}
+            currentJobId={currentJob?.id || null}
+            lang={lang}
+            onSelectJob={handleSelectJob}
+            onNewJob={handleNewJob}
+            onStartWorkLog={handleStartWorkLog}
+            onLoadSample={handleLoadSample}
+          />
+        )}
+
+        {view === 'worklog' && (
+          <WorkLogView
+            currentJob={currentJob}
+            records={currentRecords}
+            saveError={saveError}
+            lang={lang}
+            highlightedRecordId={highlightedRecordId}
+            onNewEntry={handleNewEntry}
+            onEditRecord={handleEditRecord}
+            onOpenJobDetails={() => setView('jobDetails')}
+          />
+        )}
+
+        {view === 'jobDetails' && (
+          <JobDetailsView
+            currentJob={currentJob}
+            recordsCount={currentRecords.length}
+            gpsEnabled={gpsEnabled}
+            lang={lang}
+            onToggleGps={setGpsEnabled}
+            onSaveMeta={handleSaveJobMeta}
+            onDeleteJob={handleDeleteJob}
+            onRequestConfirm={setConfirmDialog}
+            onBack={() => setView('worklog')}
+          />
+        )}
+
+        {view === 'export' && (
+          <ExportReportView
+            currentJob={currentJob}
+            records={state.records}
+            log={state.log}
+            watermark={state.watermark}
+            defaultOwner={defaultOwner}
+            pending={pending}
+            storageUnavailable={storageUnavailable}
+            lang={lang}
+            onGenerate={handleGenerate}
+            onConfirm={handleConfirm}
+            onResolveItem={handleResolveItem}
+            onEditPart={setEditingPart}
+            onJumpToSource={handleJumpToSource}
+            onDownloadReport={handleDownloadReport}
+            onShare={handleShare}
+            onChangeWatermark={handleChangeWatermark}
+          />
+        )}
+
+        {view === 'trash' && (
+          <RecycleBinView
+            trash={state.trash || []}
+            lang={lang}
+            onRestore={handleRestoreFromTrash}
+            onDeleteForever={handleDeleteForever}
+            onEmptyBin={handleEmptyBin}
+            onRequestConfirm={setConfirmDialog}
+          />
+        )}
+
+        {view === 'settings' && (
+          <SettingsView
+            lang={lang}
+            highContrast={highContrast}
+            defaultOwner={defaultOwner}
+            recordsCount={state.records.length}
+            onChangeLang={handleSelectLang}
+            onToggleHighContrast={handleToggleHighContrast}
+            onChangeDefaultOwner={handleChangeDefaultOwner}
+            onDownloadBackup={handleDownloadBackup}
+            onRestoreBackup={handleRestoreBackup}
+            onClearData={handleClearData}
+            onRequestConfirm={setConfirmDialog}
+          />
+        )}
+
+        <PartEditorDialog
+          part={editingPart}
+          lang={lang}
+          onSave={handleSavePartEdit}
+          onClose={() => setEditingPart(null)}
+        />
+
+        <ConfirmDialog
+          dialog={confirmDialog}
+          lang={lang}
+          onClose={() => setConfirmDialog(null)}
+        />
+      </main>
+
+      {snackbar && (
+        <div
+          className={`snackbar snackbar-${snackbar.variant}`}
+          role="status"
+          aria-live="polite"
+        >
+          <span>{snackbar.message}</span>
+          {snackbar.undoRecord && (
+            <button
+              type="button"
+              className="snackbar-action"
+              onClick={handleUndoDelete}
+            >
+              {t('undoBtn')}
+            </button>
+          )}
+        </div>
+      )}
+
+      <nav className="bottom" aria-label={t('appTitle')}>
+        {tabs.map(([key, label, icon]) => (
+          <button
+            key={key}
+            type="button"
+            aria-current={view === key ? 'page' : undefined}
+            onClick={() => setView(key)}
+          >
+            <span className="nav-pill">{icon}</span>
+            <span className="nav-label">{label}</span>
+          </button>
+        ))}
+      </nav>
+    </>
+  );
+}

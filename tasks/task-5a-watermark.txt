@@ -1,4 +1,0 @@
-Iteration 5a, ONE item only: watermark preview. Follow AGENTS.md.
-Efficiency rules: do NOT cat/read the whole index.html. Use grep -n to find watermark code (renderWatermark, wmPreview, stamp, water) and sed only those line ranges. Surgical edit via python replace. Harness in /tmp. Short final message.
-GOAL: Watermark screen shows live preview with latest photo record image, overlay text time · GPS or 定位未开启 · equipment · job, 4-corner position, opacity, big controls, settings persist in state.
-DONE: grep-verified code path renders preview image when a record with image exists; node --check passes; sample/tricky extraction unchanged.
