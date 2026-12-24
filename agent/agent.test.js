@@ -1,0 +1,213 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import {
+  AGENT_TOOLS,
+  createEmptyState,
+  executeAgentTool,
+} from '../src/lib/agentEngine.js';
+
+const ROOT = process.cwd();
+
+test('agentEngine enforces SiteMark extraction, confirmation gating, markdown, and backup', () => {
+  let state = createEmptyState();
+
+  // 1. Create job
+  let res = executeAgentTool(state, 'create_job', {
+    customer: 'East Mfg',
+    site: 'Line 2',
+    equipment_id: 'PUMP-01',
+    job_number: 'WO-101',
+  });
+  state = res.state;
+  const jobId = res.result.job.id;
+  assert.ok(jobId);
+
+  // 2. Add known tricky sentences from AGENTS.md
+  for (const text of [
+    '电压 380',
+    '换了 bearing 6205 和 coupling 两个',
+    '没有漏油了不用跟进',
+  ]) {
+    res = executeAgentTool(state, 'add_entry', { job_id: jobId, text });
+    state = res.state;
+    assert.ok(res.result.entry.source_id);
+  }
+
+  // 3. Generate work log
+  res = executeAgentTool(state, 'generate_work_log', { job_id: jobId });
+  state = res.state;
+  const log = res.result.log;
+
+  // Missing unit on 电压 380 flagged in needs_confirmation
+  assert.equal(log.needs_confirmation.length, 1);
+  assert.equal(log.needs_confirmation[0].text, '电压 380');
+
+  // Both parts extracted
+  const parts = log.equipment.flatMap((e) => e.parts_used);
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0].name, 'bearing');
+  assert.equal(parts[0].model, '6205');
+  assert.equal(parts[1].name, 'coupling');
+
+  // Negated sentence produces no false issues/follow-ups/safety
+  assert.equal(log.open_issues.length, 0);
+  assert.equal(log.follow_ups.length, 0);
+  assert.equal(log.safety.length, 0);
+
+  // 4. Confirming before resolving fails
+  assert.throws(() => executeAgentTool(state, 'confirm_work_log', { confirmed_by: 'Claude' }));
+
+  // 5. Resolve missing unit and confirm
+  res = executeAgentTool(state, 'resolve_confirmation', {
+    target_id: log.needs_confirmation[0].target_id,
+    action: 'edit',
+    unit: 'V',
+  });
+  state = res.state;
+  assert.equal(res.result.remaining_confirmations, 0);
+
+  res = executeAgentTool(state, 'confirm_work_log', { confirmed_by: 'Claude' });
+  state = res.state;
+  assert.ok(res.result.log.confirmed_at);
+
+  // 6. Export Markdown (Obsidian & Notion)
+  const obs = executeAgentTool(state, 'export_markdown', {
+    target: 'obsidian',
+    lang: 'en',
+  }).result.markdown;
+  assert.ok(obs.startsWith('---'));
+  assert.ok(obs.includes('380** V'));
+
+  const notion = executeAgentTool(state, 'export_markdown', {
+    target: 'notion',
+    lang: 'zh',
+  }).result.markdown;
+  assert.ok(!notion.startsWith('---'));
+
+  // 7. Backup export & merge/replace
+  const backup = executeAgentTool(state, 'export_backup').result;
+  const merged = executeAgentTool(state, 'import_backup', {
+    backup,
+    mode: 'merge',
+  }).result;
+  assert.equal(merged.added_jobs, 0);
+  assert.equal(merged.skipped_jobs, 1);
+
+  const replaced = executeAgentTool(createEmptyState(), 'import_backup', {
+    backup,
+    mode: 'replace',
+  }).result;
+  assert.equal(replaced.added_jobs, 1);
+  assert.equal(replaced.added_records, 3);
+});
+
+test('CLI executes end-to-end workflow with file persistence', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sitemark-cli-'));
+  const dataFile = path.join(tmpDir, 'sitemark-data.json');
+  const cli = path.join(ROOT, 'agent', 'cli.js');
+
+  try {
+    const run = (args) =>
+      JSON.parse(
+        execFileSync(process.execPath, [cli, ...args, '--data', dataFile], {
+          encoding: 'utf8',
+        })
+      );
+
+    const tools = run(['tools']);
+    assert.equal(tools.length, AGENT_TOOLS.length);
+
+    const created = run([
+      'create-job',
+      '--customer',
+      'Acme',
+      '--equipment-id',
+      'MTR-9',
+    ]);
+    assert.equal(created.job.customer, 'Acme');
+
+    run(['add-entry', 'pressure 4.2 bar normal', '--tags', '读数']);
+    const gen = run(['generate']);
+    assert.equal(gen.log.equipment[0].readings[0].value, 4.2);
+
+    const md = run(['export-md', '--target', 'obsidian', '--lang', 'en']);
+    assert.ok(md.markdown.includes('4.2** bar'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('MCP stdio server handles initialize, tools/list, tools/call, and resources/read', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sitemark-mcp-'));
+  const dataFile = path.join(tmpDir, 'sitemark-data.json');
+  const serverPath = path.join(ROOT, 'agent', 'mcp-server.js');
+
+  try {
+    const proc = spawn(process.execPath, [serverPath, '--data', dataFile], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const responses = [];
+    let buffer = '';
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk) => {
+      buffer += chunk;
+      let idx;
+      while ((idx = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (line) responses.push(JSON.parse(line));
+      }
+    });
+
+    const send = (obj) => proc.stdin.write(JSON.stringify(obj) + '\n');
+
+    send({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', clientInfo: { name: 'test', version: '1.0' } },
+    });
+    send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    send({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'create_job',
+        arguments: { customer: 'MCP Plant', equipment_id: 'VALVE-3' },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'resources/read',
+      params: { uri: 'sitemark://overview' },
+    });
+    proc.stdin.end();
+
+    await new Promise((resolve, reject) => {
+      proc.on('close', (code) =>
+        code === 0 ? resolve() : reject(new Error(`MCP exited with ${code}`))
+      );
+      proc.on('error', reject);
+    });
+
+    const byId = new Map(responses.map((r) => [r.id, r]));
+    assert.equal(byId.get(1).result.serverInfo.name, 'sitemark');
+    assert.equal(byId.get(2).result.tools.length, AGENT_TOOLS.length);
+    assert.equal(byId.get(3).result.isError, false);
+    const created = JSON.parse(byId.get(3).result.content[0].text);
+    assert.equal(created.job.customer, 'MCP Plant');
+
+    const overview = JSON.parse(byId.get(4).result.contents[0].text);
+    assert.equal(overview.jobs_count, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

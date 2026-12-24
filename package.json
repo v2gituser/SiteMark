@@ -4,10 +4,16 @@
   "version": "0.1.0",
   "description": "现场维修日志 / AI Field Service Log — offline-first React MVP",
   "type": "module",
+  "bin": {
+    "sitemark": "./agent/cli.js"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "mcp": "node agent/mcp-server.js",
+    "cli": "node agent/cli.js",
+    "test:agent": "node --test agent/agent.test.js"
   },
   "dependencies": {
     "react": "^19.1.0",

@@ -3,6 +3,7 @@ import { emptyState, loadState, saveState } from './lib/storage.js';
 import { equipmentLabel, localDate, makeId } from './lib/format.js';
 import { generateWorkLog } from './lib/extraction.js';
 import { mergeBackup, replaceWithBackup } from './lib/backup.js';
+import { AGENT_TOOLS, executeAgentTool } from './lib/agentEngine.js';
 import { isAIRefinerConfigured, refineEntriesOnline } from './lib/aiRefiner.js';
 import { createTranslator, getInitialLang, saveLang } from './lib/i18n.js';
 import JobsView from './components/JobsView.jsx';
@@ -73,6 +74,8 @@ export default function App() {
   const [defaultOwner, setDefaultOwner] = useState(() => loadPref(OWNER_KEY, ''));
 
   const [state, setState] = useState(emptyState);
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const [view, setView] = useState('jobs');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -176,6 +179,7 @@ export default function App() {
 
   const persist = useCallback(
     async (nextState) => {
+      stateRef.current = nextState;
       setState(nextState);
       try {
         await saveState(nextState);
@@ -192,6 +196,57 @@ export default function App() {
     },
     [t]
   );
+
+  // Live Browser Agent Bridge: lets browser-capable AI agents (Playwright,
+  // Claude in Chrome, AutoGPT browser plugins) operate SiteMark directly.
+  useEffect(() => {
+    const validViews = new Set([
+      'jobs',
+      'worklog',
+      'jobDetails',
+      'export',
+      'trash',
+      'settings',
+      'editor',
+    ]);
+    window.SiteMarkAgent = {
+      version: '0.1.0',
+      tools: AGENT_TOOLS,
+      async call(toolName, args = {}) {
+        const { state: nextState, result, mutated } = executeAgentTool(
+          stateRef.current,
+          toolName,
+          args
+        );
+        if (mutated) {
+          const ok = await persist(nextState);
+          if (!ok) {
+            throw new Error('Failed to persist SiteMark state to IndexedDB');
+          }
+        }
+        return result;
+      },
+      navigate(nextView) {
+        if (!validViews.has(nextView)) {
+          throw new Error(`Invalid view: ${nextView}`);
+        }
+        setView(nextView);
+        return { view: nextView };
+      },
+      setLanguage(nextLang) {
+        if (nextLang !== 'en' && nextLang !== 'zh') {
+          throw new Error('Language must be "en" or "zh"');
+        }
+        setLang(nextLang);
+        saveLang(nextLang);
+        document.documentElement.lang = nextLang === 'zh' ? 'zh-CN' : 'en';
+        return { lang: nextLang };
+      },
+    };
+    return () => {
+      delete window.SiteMarkAgent;
+    };
+  }, [persist]);
 
   // Background AI refinement: runs automatically when online and an endpoint is configured
   useEffect(() => {
