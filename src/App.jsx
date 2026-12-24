@@ -464,7 +464,16 @@ export default function App() {
     showToast(t('detailsSavedMsg'), { variant: 'success' });
   };
 
-  const handleSaveEntry = async ({ id, text, image, audio, gps, tags }) => {
+  const handleSaveEntry = async ({
+    id,
+    text,
+    image,
+    audio,
+    gps,
+    tags,
+    watermark_enabled,
+    watermark_text,
+  }) => {
     let job = currentJob || state.jobs.find((j) => j.date === localDate());
     let jobs = state.jobs;
     if (!job) {
@@ -482,6 +491,8 @@ export default function App() {
               audio,
               gps,
               tags,
+              watermark_enabled,
+              watermark_text,
               ai_status: aiConfigured && text.trim() ? 'queued' : 'local',
               ai_refined_text: r.text === text ? r.ai_refined_text || null : null,
             }
@@ -520,6 +531,8 @@ export default function App() {
       audio,
       gps,
       tags,
+      watermark_enabled,
+      watermark_text,
       ai_status: aiConfigured && text.trim() ? 'queued' : 'local',
     };
 
@@ -983,6 +996,8 @@ export default function App() {
       <>
         <WorkLogEditorView
           initialRecord={editingRecord}
+          currentJob={currentJob}
+          watermark={state.watermark}
           lang={lang}
           gpsEnabled={gpsEnabled}
           saveError={saveError}
@@ -1069,6 +1084,8 @@ export default function App() {
           <WorkLogView
             currentJob={currentJob}
             records={currentRecords}
+            log={state.log}
+            watermark={state.watermark}
             saveError={saveError}
             lang={lang}
             highlightedRecordId={highlightedRecordId}

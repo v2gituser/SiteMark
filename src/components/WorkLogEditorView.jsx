@@ -1,10 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { compressImage, readFileAsDataURL } from '../lib/media.js';
 import { timeLabel } from '../lib/format.js';
+import {
+  buildWatermarkText,
+  renderWatermarkedPhotoDataUrl,
+  sanitizeWatermark,
+} from '../lib/watermark.js';
 import { createTranslator, TAG_KEYS, tagLabel } from '../lib/i18n.js';
 
 export default function WorkLogEditorView({
   initialRecord = null,
+  currentJob = null,
+  watermark = null,
   lang = 'en',
   gpsEnabled = false,
   saveError = '',
@@ -15,12 +22,21 @@ export default function WorkLogEditorView({
 }) {
   const t = createTranslator(lang);
   const isEditing = Boolean(initialRecord);
+  const wmSettings = sanitizeWatermark(watermark);
 
   const [note, setNote] = useState(initialRecord?.text || '');
   const [tags, setTags] = useState(initialRecord?.tags || []);
   const [photoData, setPhotoData] = useState(initialRecord?.image || null);
   const [photoFile, setPhotoFile] = useState(null);
   const [photoPreviewURL, setPhotoPreviewURL] = useState(null);
+  const [photoWatermarkEnabled, setPhotoWatermarkEnabled] = useState(
+    typeof initialRecord?.watermark_enabled === 'boolean'
+      ? initialRecord.watermark_enabled
+      : wmSettings.enabled
+  );
+  const [photoWatermarkText, setPhotoWatermarkText] = useState(
+    initialRecord?.watermark_text ?? wmSettings.customText ?? ''
+  );
   const [audioData, setAudioData] = useState(initialRecord?.audio || null);
   const [recState, setRecState] = useState('');
   const [isRecording, setIsRecording] = useState(false);
@@ -227,6 +243,8 @@ export default function WorkLogEditorView({
         audio: audioData,
         gps,
         tags,
+        watermark_enabled: photoWatermarkEnabled,
+        watermark_text: photoWatermarkText.trim(),
       });
       if (!ok) {
         setSaving(false);
@@ -239,6 +257,45 @@ export default function WorkLogEditorView({
 
   const previewSrc = photoPreviewURL || photoData;
   const displayError = localError || saveError;
+
+  const liveWatermarkText = buildWatermarkText({
+    record: {
+      time: createdAt,
+      gps,
+      customer: currentJob?.customer,
+      site: currentJob?.site,
+      equipment: currentJob?.equipment,
+      watermark_text: photoWatermarkText,
+    },
+    job: currentJob,
+    settings: wmSettings,
+    includeSite: true,
+    lang,
+  });
+
+  const quickWatermarkChips = [
+    currentJob?.customer,
+    currentJob?.site,
+    currentJob?.job_number ? `#${currentJob.job_number}` : '',
+    currentJob?.equipment?.id,
+  ].filter(Boolean);
+
+  const handleDownloadWatermarked = async () => {
+    if (!previewSrc) return;
+    try {
+      const url = await renderWatermarkedPhotoDataUrl(
+        previewSrc,
+        photoWatermarkEnabled ? liveWatermarkText : '',
+        wmSettings
+      );
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sitemark-photo-${Date.now()}.jpg`;
+      a.click();
+    } catch (e) {
+      setLocalError(e.message);
+    }
+  };
 
   const gpsSummary = gps
     ? t('gpsStatusAttached', {
@@ -325,12 +382,80 @@ export default function WorkLogEditorView({
         )}
 
         {previewSrc && (
-          <div className="photo-preview">
-            <img src={previewSrc} alt={t('photoAltSelected')} />
-            <div className="row" style={{ marginBottom: 0 }}>
+          <div className="watermark-editor-card">
+            <div className="water">
+              <img src={previewSrc} alt={t('photoAltSelected')} />
+              {photoWatermarkEnabled && (
+                <span
+                  className={`stamp ${wmSettings.position}`}
+                  style={{ opacity: wmSettings.opacity }}
+                >
+                  {liveWatermarkText}
+                </span>
+              )}
+            </div>
+
+            <label className="m3-switch-row">
+              <span className="m3-switch-copy">
+                <span className="m3-switch-title">{t('photoWatermarkToggle')}</span>
+              </span>
+              <span className="m3-switch">
+                <input
+                  type="checkbox"
+                  checked={photoWatermarkEnabled}
+                  onChange={(e) => setPhotoWatermarkEnabled(e.target.checked)}
+                />
+                <span className="m3-switch-track" aria-hidden="true" />
+              </span>
+            </label>
+
+            {photoWatermarkEnabled && (
+              <>
+                <label className="field-label">
+                  {t('watermarkCustomLabel')}
+                  <input
+                    value={photoWatermarkText}
+                    onChange={(e) => setPhotoWatermarkText(e.target.value)}
+                    placeholder={t('watermarkCustomPlaceholder')}
+                  />
+                </label>
+                {quickWatermarkChips.length > 0 && (
+                  <div className="chip-strip">
+                    {quickWatermarkChips.map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        className="assist-chip"
+                        onClick={() =>
+                          setPhotoWatermarkText((prev) =>
+                            prev.trim() ? `${prev.trim()} · ${chip}` : chip
+                          )
+                        }
+                      >
+                        + {chip}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="worklog-toolbar-actions" style={{ borderBottom: 0, paddingBottom: 0, marginTop: 8 }}>
+              {photoWatermarkEnabled && (
+                <button
+                  type="button"
+                  className="tonal-action-btn"
+                  onClick={handleDownloadWatermarked}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                  </svg>
+                  <span>{t('downloadWatermarkedPhotoBtn')}</span>
+                </button>
+              )}
               <button
                 type="button"
-                className="secondary full-width"
+                className="secondary"
                 onClick={handleRemovePhoto}
               >
                 {t('removePhotoBtn')}

@@ -459,9 +459,16 @@ export default function SettingsView({
                 </button>
               </div>
               {createdInviteToken && (
-                <p className="confirmed" role="status">
-                  {t('inviteTokenLabel')}: <code>{createdInviteToken}</code>
-                </p>
+                <div className="secret-copy-box" role="status">
+                  <code>{createdInviteToken}</code>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => navigator.clipboard?.writeText(createdInviteToken).catch(() => {})}
+                  >
+                    {t('copyNotion').split(' ')[0]}
+                  </button>
+                </div>
               )}
 
               <h4 style={{ marginTop: 14 }}>{t('apiKeysTitle')}</h4>
@@ -491,16 +498,28 @@ export default function SettingsView({
                 </button>
               </div>
               {createdApiKey && (
-                <p className="need" role="status">
-                  {t('apiKeyOnceHint')}: <code>{createdApiKey}</code>
-                </p>
+                <div className="secret-copy-box" role="status">
+                  <div>
+                    <div className="m3-list-tile-sub">{t('apiKeyOnceHint')}</div>
+                    <code>{createdApiKey}</code>
+                  </div>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => navigator.clipboard?.writeText(createdApiKey).catch(() => {})}
+                  >
+                    {t('copyNotion').split(' ')[0]}
+                  </button>
+                </div>
               )}
               {apiKeys.map((k) => (
-                <div key={k.id} className="row" style={{ marginTop: 6 }}>
-                  <span>
-                    {k.name} (<code>{k.key_prefix}…</code>)
-                    {k.revoked_at ? ` · ${t('revokedLabel')}` : ''}
-                  </span>
+                <div key={k.id} className="m3-list-tile">
+                  <div className="m3-list-tile-main">
+                    <span className="m3-list-tile-title">{k.name}</span>
+                    <span className="m3-list-tile-sub">
+                      {k.key_prefix}…{k.revoked_at ? ` · ${t('revokedLabel')}` : ''}
+                    </span>
+                  </div>
                   {!k.revoked_at && (
                     <button
                       type="button"
@@ -557,15 +576,28 @@ export default function SettingsView({
                 </button>
               </div>
               {createdWebhookSecret && (
-                <p className="need" role="status">
-                  {t('webhookSecretLabel')}: <code>{createdWebhookSecret}</code>
-                </p>
+                <div className="secret-copy-box" role="status">
+                  <div>
+                    <div className="m3-list-tile-sub">{t('webhookSecretLabel')}</div>
+                    <code>{createdWebhookSecret}</code>
+                  </div>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() =>
+                      navigator.clipboard?.writeText(createdWebhookSecret).catch(() => {})
+                    }
+                  >
+                    {t('copyNotion').split(' ')[0]}
+                  </button>
+                </div>
               )}
               {webhooks.map((wh) => (
-                <div key={wh.id} className="row" style={{ marginTop: 6 }}>
-                  <span>
-                    {wh.url} ({wh.format || 'sitemark'})
-                  </span>
+                <div key={wh.id} className="m3-list-tile">
+                  <div className="m3-list-tile-main">
+                    <span className="m3-list-tile-title">{wh.url}</span>
+                    <span className="m3-list-tile-sub">{wh.format || 'sitemark'}</span>
+                  </div>
                   <button
                     type="button"
                     className="danger"

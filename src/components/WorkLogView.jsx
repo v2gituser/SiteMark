@@ -1,6 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { equipmentLabel, localDate } from '../lib/format.js';
 import { createTranslator } from '../lib/i18n.js';
+import { buildWorkLogPdf, downloadPdf } from '../lib/pdf/pdfReport.js';
+import { shareViaNativeSheet } from '../lib/share.js';
+import { sanitizeWatermark } from '../lib/watermark.js';
 import WorkLogEntryCard from './RecordCard.jsx';
 
 function formatDayHeading(dateStr, lang, t) {
@@ -16,6 +19,8 @@ function formatDayHeading(dateStr, lang, t) {
 export default function WorkLogView({
   currentJob,
   records,
+  log = null,
+  watermark = null,
   saveError,
   lang = 'en',
   highlightedRecordId,
@@ -24,6 +29,54 @@ export default function WorkLogView({
   onOpenJobDetails,
 }) {
   const t = createTranslator(lang);
+  const wmSettings = sanitizeWatermark(watermark);
+  const [includePdfWatermark, setIncludePdfWatermark] = useState(wmSettings.enabled);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfNotice, setPdfNotice] = useState('');
+  const [pdfError, setPdfError] = useState('');
+
+  useEffect(() => {
+    setIncludePdfWatermark(wmSettings.enabled);
+  }, [wmSettings.enabled]);
+
+  const handleQuickShareWorkLog = async () => {
+    if (!records.length) return;
+    setPdfNotice('');
+    setPdfError('');
+    const res = await shareViaNativeSheet({
+      job: currentJob,
+      records,
+      log: log?.job_id === currentJob?.id ? log : null,
+      lang,
+      target: 'notion',
+    });
+    if (res.method === 'native') setPdfNotice(t('sharedNativeMsg'));
+    else if (res.method === 'copied') setPdfNotice(t('sharedCopiedFallbackMsg'));
+  };
+
+  const handleExportWorkLogPdf = async () => {
+    if (!records.length || pdfBusy) return;
+    setPdfBusy(true);
+    setPdfNotice('');
+    setPdfError('');
+    try {
+      const bytes = await buildWorkLogPdf({
+        job: currentJob,
+        records,
+        log: log?.job_id === currentJob?.id ? log : null,
+        lang,
+        watermark: wmSettings,
+        includeWatermark: includePdfWatermark,
+      });
+      const slug = (currentJob?.date || 'work-log').replace(/[^\w-]+/g, '-');
+      downloadPdf(bytes, `sitemark-worklog-${slug}.pdf`);
+      setPdfNotice(t('pdfGeneratedMsg'));
+    } catch (err) {
+      setPdfError(`${t('pdfErrorMsg')}: ${err.message}`);
+    } finally {
+      setPdfBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!highlightedRecordId) return;
@@ -86,6 +139,63 @@ export default function WorkLogView({
         </div>
       )}
 
+      {sorted.length > 0 && (
+        <section className="worklog-toolbar" aria-label={t('tabWorkLog')}>
+          <div className="worklog-toolbar-actions">
+            <button
+              type="button"
+              className="tonal-action-btn"
+              onClick={handleQuickShareWorkLog}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="18" cy="5" r="3" />
+                <circle cx="6" cy="12" r="3" />
+                <circle cx="18" cy="19" r="3" />
+                <path d="M8.6 13.5 15.4 17.5M15.4 6.5 8.6 10.5" />
+              </svg>
+              <span>{t('shareWorkLogBtn')}</span>
+            </button>
+            <button
+              type="button"
+              className="tonal-action-btn"
+              disabled={pdfBusy}
+              onClick={handleExportWorkLogPdf}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <path d="M14 2v6h6M12 18v-6M9 15l3 3 3-3" />
+              </svg>
+              <span>{pdfBusy ? t('generatingPdf') : t('exportWorkLogPdfBtn')}</span>
+            </button>
+          </div>
+          <label className="m3-switch-row">
+            <span className="m3-switch-copy">
+              <span className="m3-switch-title">{t('pdfIncludeWatermark')}</span>
+            </span>
+            <span className="m3-switch">
+              <input
+                type="checkbox"
+                checked={includePdfWatermark}
+                onChange={(e) => setIncludePdfWatermark(e.target.checked)}
+              />
+              <span className="m3-switch-track" aria-hidden="true" />
+            </span>
+          </label>
+        </section>
+      )}
+
+      {pdfNotice && (
+        <div className="confirmed" role="status" style={{ marginBottom: 10 }}>
+          {pdfNotice}
+        </div>
+      )}
+
+      {pdfError && (
+        <div className="error" role="alert" style={{ marginBottom: 10 }}>
+          {pdfError}
+        </div>
+      )}
+
       {sorted.length === 0 ? (
         <div className="empty-state">
           <p>{t('noEntries')}</p>
@@ -98,7 +208,9 @@ export default function WorkLogView({
               <WorkLogEntryCard
                 key={record.id}
                 record={record}
+                currentJob={currentJob}
                 currentEquipment={currentJob?.equipment}
+                watermark={watermark}
                 showEquipment={showEquipmentPerEntry}
                 lang={lang}
                 highlighted={highlightedRecordId === record.id}

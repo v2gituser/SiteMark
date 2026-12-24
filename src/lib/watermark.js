@@ -14,7 +14,15 @@ export function sanitizeWatermark(raw) {
     hideGPS: Boolean(raw?.hideGPS),
     position,
     opacity,
+    customText: typeof raw?.customText === 'string' ? raw.customText : '',
   };
+}
+
+export function isPhotoWatermarkEnabled(record, settings) {
+  if (typeof record?.watermark_enabled === 'boolean') {
+    return record.watermark_enabled;
+  }
+  return sanitizeWatermark(settings).enabled;
 }
 
 export function buildWatermarkText({
@@ -25,9 +33,10 @@ export function buildWatermarkText({
   lang = 'en',
 }) {
   const t = createTranslator(lang);
-  const hideGPS = Boolean(settings?.hideGPS);
+  const wm = sanitizeWatermark(settings);
+  const custom = (record?.watermark_text ?? wm.customText ?? '').trim();
   const gpsText =
-    !hideGPS && record?.gps
+    !wm.hideGPS && record?.gps
       ? `${record.gps.lat.toFixed(5)}, ${record.gps.lng.toFixed(5)}`
       : t('gpsOff');
   const equip =
@@ -35,12 +44,68 @@ export function buildWatermarkText({
     equipmentLabel(job?.equipment) ||
     t('unknownEquip');
 
+  const parts = [];
+  if (custom) parts.push(custom);
+  parts.push(timeLabel(record?.time, lang));
+  if (!wm.hideGPS) parts.push(gpsText);
+  parts.push(equip);
+
   if (includeSite) {
     const customer = record?.customer || job?.customer || t('unknownCustomer');
     const site = record?.site || job?.site || t('unknownSite');
-    return `${timeLabel(record?.time, lang)} · ${gpsText} · ${equip} · ${customer} / ${site}`;
+    parts.push(`${customer} / ${site}`);
+  } else if (job?.job_number) {
+    parts.push(job.job_number);
+  } else if (!custom) {
+    parts.push(t('unknownJob'));
   }
-  return `${timeLabel(record?.time, lang)} · ${gpsText} · ${equip} · ${
-    job?.job_number || t('unknownJob')
-  }`;
+
+  return parts.filter(Boolean).join(' · ');
+}
+
+/**
+ * Renders a watermarked copy of an image onto a canvas for download/export
+ * ONLY. The original stored image is never modified.
+ */
+export function renderWatermarkedPhotoDataUrl(imageSrc, text, settings) {
+  const wm = sanitizeWatermark(settings);
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth || img.width;
+      canvas.height = img.naturalHeight || img.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+
+      if (text) {
+        const fontSize = Math.max(14, Math.round(canvas.width * 0.022));
+        ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+        const padX = Math.round(fontSize * 0.7);
+        const padY = Math.round(fontSize * 0.45);
+        const metrics = ctx.measureText(text);
+        const boxW = Math.min(canvas.width - padX * 2, metrics.width + padX * 2);
+        const boxH = fontSize + padY * 2;
+        const margin = Math.round(fontSize * 0.8);
+
+        const isRight = wm.position === 'tr' || wm.position === 'br';
+        const isBottom = wm.position === 'bl' || wm.position === 'br';
+        const x = isRight ? canvas.width - boxW - margin : margin;
+        const y = isBottom ? canvas.height - boxH - margin : margin;
+
+        ctx.save();
+        ctx.globalAlpha = wm.opacity;
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+        ctx.fillRect(x, y, boxW, boxH);
+        ctx.fillStyle = '#ffffff';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, x + padX, y + boxH / 2, boxW - padX * 2);
+        ctx.restore();
+      }
+
+      resolve(canvas.toDataURL('image/jpeg', 0.9));
+    };
+    img.onerror = () => reject(new Error('Image load failed'));
+    img.src = imageSrc;
+  });
 }

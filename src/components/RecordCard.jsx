@@ -1,16 +1,25 @@
 import { equipmentLabel, timeLabel } from '../lib/format.js';
 import { aiStatusLabel } from '../lib/aiRefiner.js';
+import {
+  buildWatermarkText,
+  isPhotoWatermarkEnabled,
+  sanitizeWatermark,
+} from '../lib/watermark.js';
 import { createTranslator, tagLabel } from '../lib/i18n.js';
 
 export default function WorkLogEntryCard({
   record,
+  currentJob = null,
   currentEquipment,
+  watermark = null,
   showEquipment = false,
   lang = 'en',
   highlighted = false,
   onEdit,
 }) {
   const t = createTranslator(lang);
+  const wmSettings = sanitizeWatermark(watermark);
+  const showPhotoWatermark = isPhotoWatermarkEnabled(record, wmSettings);
   const equipment =
     equipmentLabel(record.equipment) ||
     record.equipment_id ||
@@ -67,11 +76,27 @@ export default function WorkLogEntryCard({
       )}
 
       {record.image && (
-        <img
-          className="thumb"
-          src={record.image}
-          alt={`${equipment} ${t('photoAltField')}`}
-        />
+        <div className="water">
+          <img
+            className="thumb"
+            src={record.image}
+            alt={`${equipment} ${t('photoAltField')}`}
+          />
+          {showPhotoWatermark && (
+            <span
+              className={`stamp ${wmSettings.position}`}
+              style={{ opacity: wmSettings.opacity }}
+            >
+              {buildWatermarkText({
+                record,
+                job: currentJob,
+                settings: wmSettings,
+                includeSite: true,
+                lang,
+              })}
+            </span>
+          )}
+        </div>
       )}
 
       {record.text && <p className="entry-text">{record.text}</p>}

@@ -5,9 +5,19 @@ import {
   severityLabel,
   timeLabel,
 } from '../lib/format.js';
-import { buildWatermarkText, sanitizeWatermark } from '../lib/watermark.js';
+import {
+  buildWatermarkText,
+  isPhotoWatermarkEnabled,
+  sanitizeWatermark,
+} from '../lib/watermark.js';
 import { workLogToMarkdown } from '../lib/markdown.js';
 import { buildWorkLogPdf, downloadPdf, sharePdf } from '../lib/pdf/pdfReport.js';
+import {
+  shareMarkdownFile,
+  shareToAIAssistant,
+  shareToWhatsApp,
+  shareViaNativeSheet,
+} from '../lib/share.js';
 import { createTranslator } from '../lib/i18n.js';
 
 function downloadText(content, filename, mimeType) {
@@ -48,6 +58,12 @@ export default function ExportReportView({
   const [exportError, setExportError] = useState('');
   const [pdfBusy, setPdfBusy] = useState(false);
   const [exportSheetOpen, setExportSheetOpen] = useState(false);
+  const wmSettings = sanitizeWatermark(watermark);
+  const [includePdfWatermark, setIncludePdfWatermark] = useState(wmSettings.enabled);
+
+  useEffect(() => {
+    setIncludePdfWatermark(wmSettings.enabled);
+  }, [wmSettings.enabled]);
 
   const exportDialogRef = useRef(null);
 
@@ -69,7 +85,6 @@ export default function ExportReportView({
     needsCount === 0 &&
     !pending &&
     !storageUnavailable;
-  const wmSettings = sanitizeWatermark(watermark);
 
   // Determine current step index (0..3)
   const currentStep = !log
@@ -182,6 +197,42 @@ export default function ExportReportView({
     setExportSheetOpen(false);
   };
 
+  const handleOneTapShare = async (channel) => {
+    if (!hasRecords) return;
+    setExportError('');
+    setExportNotice('');
+    const ctx = {
+      job: log?.job || currentJob,
+      records: jobRecords,
+      log,
+      lang,
+    };
+    if (channel === 'native' || channel === 'notion') {
+      const res = await shareViaNativeSheet({ ...ctx, target: 'notion' });
+      if (res.method === 'native') setExportNotice(t('sharedNativeMsg'));
+      else if (res.method === 'copied') setExportNotice(t('sharedCopiedFallbackMsg'));
+      setExportSheetOpen(false);
+    } else if (channel === 'obsidian-file') {
+      const res = await shareMarkdownFile({ ...ctx, target: 'obsidian' });
+      if (res.method === 'native-file' || res.method === 'native') {
+        setExportNotice(t('sharedNativeMsg'));
+      } else if (res.method === 'downloaded') {
+        setExportNotice(t('exportedObsidian'));
+      }
+      setExportSheetOpen(false);
+    } else if (channel === 'whatsapp') {
+      shareToWhatsApp(ctx);
+      setExportSheetOpen(false);
+    } else if (channel === 'chatgpt') {
+      await shareToAIAssistant({ ...ctx, provider: 'chatgpt' });
+      setExportSheetOpen(false);
+    } else if (channel === 'gemini') {
+      await shareToAIAssistant({ ...ctx, provider: 'gemini' });
+      setExportNotice(t('sharedGeminiMsg'));
+      setExportSheetOpen(false);
+    }
+  };
+
   const handlePdfExport = async (mode = 'download') => {
     if (!hasRecords || pdfBusy) return;
     setPdfBusy(true);
@@ -194,6 +245,7 @@ export default function ExportReportView({
         log,
         lang,
         watermark: wmSettings,
+        includeWatermark: includePdfWatermark,
       });
       const slug = (currentJob?.date || 'work-log').replace(/[^\w-]+/g, '-');
       const filename = `sitemark-${slug}.pdf`;
@@ -494,7 +546,7 @@ export default function ExportReportView({
                         src={photoRec.image}
                         alt={`${label} ${t('photoAltField')}`}
                       />
-                      {wmSettings.enabled && (
+                      {isPhotoWatermarkEnabled(photoRec, wmSettings) && (
                         <span
                           className={`stamp ${wmSettings.position}`}
                           style={{ opacity: wmSettings.opacity }}
@@ -555,6 +607,17 @@ export default function ExportReportView({
           )}
         </div>
 
+        <label className="field-label" style={{ marginTop: 10 }}>
+          {t('watermarkCustomLabel')}
+          <input
+            value={wmSettings.customText}
+            placeholder={t('watermarkCustomPlaceholder')}
+            onChange={(e) =>
+              onChangeWatermark({ ...wmSettings, customText: e.target.value })
+            }
+          />
+        </label>
+
         <label
           className="field-label"
           style={{ display: 'flex', alignItems: 'center', gap: 10 }}
@@ -613,12 +676,13 @@ export default function ExportReportView({
         </label>
       </details>
 
-      {/* Consolidated Share & Export Bottom Sheet */}
+      {/* Consolidated Share & Export Bottom Sheet (Modern Mobile Share Sheet) */}
       <dialog
         ref={exportDialogRef}
         aria-labelledby="exportSheetTitle"
         onCancel={() => setExportSheetOpen(false)}
       >
+        <div className="sheet-handle" aria-hidden="true" />
         <div className="sheet-header">
           <h2 id="exportSheetTitle">{t('exportSheetTitle')}</h2>
           <button
@@ -633,98 +697,248 @@ export default function ExportReportView({
           </button>
         </div>
 
-        <h3 className="sheet-group-title">{t('exportNotesGroup')}</h3>
-        <div className="row">
+        {/* Hero One-Tap Native OS Share */}
+        <button
+          type="button"
+          className="share-hero-btn"
+          disabled={!hasRecords}
+          onClick={() => handleOneTapShare('native')}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="18" cy="5" r="3" />
+            <circle cx="6" cy="12" r="3" />
+            <circle cx="18" cy="19" r="3" />
+            <path d="M8.6 13.5 15.4 17.5M15.4 6.5 8.6 10.5" />
+          </svg>
+          <span>{t('nativeShareBtn')}</span>
+        </button>
+
+        {/* Native-Style App Target Grid */}
+        <div className="share-app-grid" role="group" aria-label={t('quickShareGroup')}>
           <button
             type="button"
-            className="secondary"
+            className="share-app-tile"
             disabled={!hasRecords}
-            onClick={() => handleMarkdownExport('obsidian')}
+            onClick={() => handleOneTapShare('notion')}
           >
-            {t('exportObsidian')}
+            <span className="share-app-icon app-notion" aria-hidden="true">N</span>
+            <span className="share-app-label">Notion</span>
           </button>
+
           <button
             type="button"
-            className="secondary"
+            className="share-app-tile"
             disabled={!hasRecords}
-            onClick={() => handleMarkdownCopy('obsidian')}
+            onClick={() => handleOneTapShare('obsidian-file')}
           >
-            {t('copyObsidian')}
+            <span className="share-app-icon app-obsidian" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <polygon points="12 2 20 8 17 21 7 21 4 8" />
+              </svg>
+            </span>
+            <span className="share-app-label">Obsidian</span>
           </button>
-        </div>
-        <div className="row">
+
           <button
             type="button"
-            className="secondary"
+            className="share-app-tile"
             disabled={!hasRecords}
-            onClick={() => handleMarkdownExport('notion')}
+            onClick={() => handleOneTapShare('whatsapp')}
           >
-            {t('exportNotion')}
+            <span className="share-app-icon app-whatsapp" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.6-5.2A8.5 8.5 0 1 1 21 11.5z" />
+              </svg>
+            </span>
+            <span className="share-app-label">WhatsApp</span>
           </button>
+
           <button
             type="button"
-            className="secondary"
+            className="share-app-tile"
             disabled={!hasRecords}
-            onClick={() => handleMarkdownCopy('notion')}
+            onClick={() => handleOneTapShare('chatgpt')}
           >
-            {t('copyNotion')}
+            <span className="share-app-icon app-chatgpt" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M8.5 12h7M12 8.5v7" />
+              </svg>
+            </span>
+            <span className="share-app-label">ChatGPT</span>
+          </button>
+
+          <button
+            type="button"
+            className="share-app-tile"
+            disabled={!hasRecords}
+            onClick={() => handleOneTapShare('gemini')}
+          >
+            <span className="share-app-icon app-gemini" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M12 2c.8 5.2 4.8 9.2 10 10-5.2.8-9.2 4.8-10 10-.8-5.2-4.8-9.2-10-10 5.2-.8 9.2-4.8 10-10z" />
+              </svg>
+            </span>
+            <span className="share-app-label">Gemini</span>
           </button>
         </div>
 
+        {/* PDF & Document Actions */}
+        <h3 className="sheet-group-title" style={{ marginTop: 14 }}>
+          {t('exportNotesGroup')}
+        </h3>
+        <div className="export-section-card">
+          <label className="m3-switch-row">
+            <span className="m3-switch-copy">
+              <span className="m3-switch-title">{t('pdfIncludeWatermark')}</span>
+            </span>
+            <span className="m3-switch">
+              <input
+                type="checkbox"
+                checked={includePdfWatermark}
+                onChange={(e) => setIncludePdfWatermark(e.target.checked)}
+              />
+              <span className="m3-switch-track" aria-hidden="true" />
+            </span>
+          </label>
+
+          <button
+            type="button"
+            className="export-action-row"
+            disabled={!hasRecords || pdfBusy}
+            onClick={() => handlePdfExport('download')}
+          >
+            <span className="export-action-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <path d="M14 2v6h6M12 18v-6M9 15l3 3 3-3" />
+              </svg>
+            </span>
+            <span className="export-action-text">
+              <span className="export-action-title">
+                {pdfBusy ? t('generatingPdf') : t('exportWorkLogPdfBtn')}
+              </span>
+            </span>
+            <span className="export-action-chevron" aria-hidden="true">›</span>
+          </button>
+
+          <button
+            type="button"
+            className="export-action-row"
+            disabled={!hasRecords || pdfBusy}
+            onClick={() => handlePdfExport('share')}
+          >
+            <span className="export-action-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13" />
+              </svg>
+            </span>
+            <span className="export-action-text">
+              <span className="export-action-title">{t('sharePdfBtn')}</span>
+            </span>
+            <span className="export-action-chevron" aria-hidden="true">›</span>
+          </button>
+
+          <button
+            type="button"
+            className="export-action-row"
+            disabled={!hasRecords}
+            onClick={() => handleMarkdownExport('obsidian')}
+          >
+            <span className="export-action-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" />
+              </svg>
+            </span>
+            <span className="export-action-text">
+              <span className="export-action-title">{t('exportObsidian')}</span>
+            </span>
+            <span className="export-action-chevron" aria-hidden="true">›</span>
+          </button>
+
+          <button
+            type="button"
+            className="export-action-row"
+            disabled={!hasRecords}
+            onClick={() => handleMarkdownCopy('notion')}
+          >
+            <span className="export-action-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <rect x="9" y="9" width="13" height="13" rx="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+            </span>
+            <span className="export-action-text">
+              <span className="export-action-title">{t('copyNotion')}</span>
+            </span>
+            <span className="export-action-chevron" aria-hidden="true">›</span>
+          </button>
+        </div>
+
+        {/* Confirmed Report Actions */}
         <h3 className="sheet-group-title" style={{ marginTop: 14 }}>
           {t('exportReportGroup')}
         </h3>
         <p className="muted-line">{ready ? t('reportReadyHint') : t('reportDraftHint')}</p>
-        <div className="row">
+        <div className="export-section-card">
           <button
             type="button"
+            className="export-action-row"
             disabled={!ready || pdfBusy}
             onClick={() => handlePdfExport('download')}
           >
-            {pdfBusy ? t('generatingPdf') : t('downloadPdfBtn')}
+            <span className="export-action-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M9 12l2 2 4-4M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              </svg>
+            </span>
+            <span className="export-action-text">
+              <span className="export-action-title">
+                {pdfBusy ? t('generatingPdf') : t('downloadPdfBtn')}
+              </span>
+            </span>
+            <span className="export-action-chevron" aria-hidden="true">›</span>
           </button>
+
           <button
             type="button"
-            className="secondary"
-            disabled={!ready || pdfBusy}
-            onClick={() => handlePdfExport('share')}
-          >
-            {t('sharePdfBtn')}
-          </button>
-        </div>
-        <div className="row" style={{ marginTop: 8 }}>
-          <button
-            type="button"
-            className="secondary"
+            className="export-action-row"
             disabled={!ready}
             onClick={() => {
               setExportSheetOpen(false);
               if (ready) window.print();
             }}
           >
-            {t('printBtn')}
+            <span className="export-action-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                <rect x="6" y="14" width="12" height="8" />
+              </svg>
+            </span>
+            <span className="export-action-text">
+              <span className="export-action-title">{t('printBtn')}</span>
+            </span>
+            <span className="export-action-chevron" aria-hidden="true">›</span>
           </button>
+
           <button
             type="button"
-            className="secondary"
+            className="export-action-row"
             disabled={!ready}
             onClick={() => {
               setExportSheetOpen(false);
               onDownloadReport();
             }}
           >
-            {t('reportJsonBtn')}
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            disabled={!ready}
-            onClick={() => {
-              setExportSheetOpen(false);
-              onShare();
-            }}
-          >
-            {t('shareBtn')}
+            <span className="export-action-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1" />
+              </svg>
+            </span>
+            <span className="export-action-text">
+              <span className="export-action-title">{t('reportJsonBtn')}</span>
+            </span>
+            <span className="export-action-chevron" aria-hidden="true">›</span>
           </button>
         </div>
       </dialog>

@@ -351,6 +351,8 @@ export async function createRepo() {
             prev.deleted_at !== rec.deleted_at ||
             prev.ai_refined_text !== rec.ai_refined_text ||
             prev.ai_status !== rec.ai_status ||
+            prev.watermark_enabled !== rec.watermark_enabled ||
+            prev.watermark_text !== rec.watermark_text ||
             JSON.stringify(prev.tags || []) !== JSON.stringify(rec.tags || []) ||
             JSON.stringify(prev.media || []) !== JSON.stringify(rec.media || []);
           if (changed) {

@@ -15,7 +15,11 @@ import {
   severityLabel,
   timeLabel,
 } from '../format.js';
-import { buildWatermarkText, sanitizeWatermark } from '../watermark.js';
+import {
+  buildWatermarkText,
+  isPhotoWatermarkEnabled,
+  sanitizeWatermark,
+} from '../watermark.js';
 import { needsCjkFont, loadCjkFontBytes } from './fontLoader.js';
 
 const A4 = [595.28, 841.89];
@@ -157,6 +161,7 @@ export async function buildWorkLogPdf({
   log = null,
   lang = 'en',
   watermark = null,
+  includeWatermark = null,
 }) {
   const t = createTranslator(lang);
   const { PDFDocument, StandardFonts, rgb, degrees } = await import('pdf-lib');
@@ -164,10 +169,12 @@ export async function buildWorkLogPdf({
   const doc = await PDFDocument.create();
   const effectiveJob = log?.job || job || {};
   const wmSettings = sanitizeWatermark(watermark);
+  const applyWatermark =
+    typeof includeWatermark === 'boolean' ? includeWatermark : wmSettings.enabled;
   const equipTitle = equipmentLabel(effectiveJob.equipment);
 
   const titleParts = [
-    t('reportTitle'),
+    log ? t('reportTitle') : t('tabWorkLog'),
     effectiveJob.date,
     effectiveJob.customer,
     effectiveJob.site,
@@ -294,15 +301,16 @@ export async function buildWorkLogPdf({
         (r) => r.image && (r.equipment_id || '') === (eq.equipment_id || '')
       );
       for (const photoRec of eqPhotos) {
-        const caption = wmSettings.enabled
-          ? buildWatermarkText({
-              record: photoRec,
-              job: effectiveJob,
-              settings: wmSettings,
-              includeSite: true,
-              lang,
-            })
-          : '';
+        const caption =
+          applyWatermark && isPhotoWatermarkEnabled(photoRec, wmSettings)
+            ? buildWatermarkText({
+                record: photoRec,
+                job: effectiveJob,
+                settings: wmSettings,
+                includeSite: true,
+                lang,
+              })
+            : '';
         await w.image(photoRec.image, { caption });
       }
       w.spacer(4);
@@ -331,6 +339,19 @@ export async function buildWorkLogPdf({
           color: rgb(0.25, 0.35, 0.5),
         });
       }
+      if (!log && r.image) {
+        const caption =
+          applyWatermark && isPhotoWatermarkEnabled(r, wmSettings)
+            ? buildWatermarkText({
+                record: r,
+                job: effectiveJob,
+                settings: wmSettings,
+                includeSite: true,
+                lang,
+              })
+            : '';
+        await w.image(r.image, { caption });
+      }
     }
   }
 
@@ -342,15 +363,14 @@ export async function buildWorkLogPdf({
     color: rgb(0.45, 0.48, 0.52),
   });
 
-  // --- Page Watermark Overlay + Page Numbers ---
-  const pageWatermarkText =
-    typeof watermark?.text === 'string' && watermark.text.trim()
-      ? watermark.text.trim()
-      : !log?.confirmed_at
-        ? lang === 'zh'
-          ? '草稿'
-          : 'DRAFT'
-        : '';
+  // --- Page Watermark Overlay (only when user enables watermark for PDF) + Page Numbers ---
+  const customPageWm =
+    (typeof watermark?.text === 'string' && watermark.text.trim()) ||
+    (typeof wmSettings.customText === 'string' && wmSettings.customText.trim()) ||
+    '';
+  const pageWatermarkText = !applyWatermark
+    ? ''
+    : customPageWm || (!log?.confirmed_at ? (lang === 'zh' ? '草稿' : 'DRAFT') : '');
 
   const pages = doc.getPages();
   pages.forEach((p, i) => {
