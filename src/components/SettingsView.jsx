@@ -1,6 +1,11 @@
 import { useRef, useState } from 'react';
 import { createTranslator } from '../lib/i18n.js';
 import { validateBackup } from '../lib/backup.js';
+import {
+  signInWithEmailOtp,
+  signInWithOAuth,
+  verifyEmailOtp,
+} from '../lib/auth/authClient.js';
 
 export default function SettingsView({
   lang = 'en',
@@ -14,6 +19,11 @@ export default function SettingsView({
   onRestoreBackup,
   onClearData,
   onRequestConfirm,
+  cloudConfigured = false,
+  session = null,
+  syncStatus = null,
+  onSyncNow,
+  onSignOut,
 }) {
   const t = createTranslator(lang);
   const fileInputRef = useRef(null);
@@ -21,6 +31,11 @@ export default function SettingsView({
   const [restoreMsg, setRestoreMsg] = useState('');
   const [restoreError, setRestoreError] = useState('');
   const [confirmClearChecked, setConfirmClearChecked] = useState(false);
+  const [authEmail, setAuthEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
 
   const options = [
     ['en', 'English'],
@@ -137,6 +152,127 @@ export default function SettingsView({
         </label>
         <p className="muted-line">{t('defaultOwnerHint')}</p>
       </section>
+
+      {cloudConfigured && (
+        <section className="card">
+          <h3>{t('accountSectionTitle')}</h3>
+          {session ? (
+            <>
+              <p className="muted-line">
+                {t('accountSignedInAs', { email: session.user?.email || '' })}
+              </p>
+              {syncStatus?.error && (
+                <div className="error" role="alert">
+                  {syncStatus.error}
+                </div>
+              )}
+              <div className="row">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={syncStatus?.state === 'syncing'}
+                  onClick={onSyncNow}
+                >
+                  {syncStatus?.state === 'syncing' ? t('syncSyncing') : t('syncNowBtn')}
+                </button>
+                <button type="button" className="secondary" onClick={onSignOut}>
+                  {t('signOutBtn')}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="muted-line">{t('accountSignedOutHint')}</p>
+              <label className="field-label">
+                {t('emailLabel')}
+                <input
+                  type="email"
+                  autoComplete="email"
+                  placeholder={t('emailPlaceholder')}
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                />
+              </label>
+              {!otpSent ? (
+                <button
+                  type="button"
+                  disabled={!authEmail.trim() || authBusy}
+                  onClick={async () => {
+                    setAuthBusy(true);
+                    setAuthError('');
+                    try {
+                      await signInWithEmailOtp(authEmail.trim());
+                      setOtpSent(true);
+                    } catch (err) {
+                      setAuthError(err.message);
+                    } finally {
+                      setAuthBusy(false);
+                    }
+                  }}
+                >
+                  {t('sendOtpBtn')}
+                </button>
+              ) : (
+                <>
+                  <p className="confirmed" role="status">
+                    {t('otpSentMsg')}
+                  </p>
+                  <label className="field-label">
+                    {t('otpCodeLabel')}
+                    <input
+                      inputMode="numeric"
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={!otpCode.trim() || authBusy}
+                    onClick={async () => {
+                      setAuthBusy(true);
+                      setAuthError('');
+                      try {
+                        await verifyEmailOtp(authEmail.trim(), otpCode.trim());
+                        setOtpSent(false);
+                        setOtpCode('');
+                      } catch (err) {
+                        setAuthError(err.message);
+                      } finally {
+                        setAuthBusy(false);
+                      }
+                    }}
+                  >
+                    {t('verifyOtpBtn')}
+                  </button>
+                </>
+              )}
+              <div className="row" style={{ marginTop: 10 }}>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={authBusy}
+                  onClick={() => signInWithOAuth('google').catch((e) => setAuthError(e.message))}
+                >
+                  {t('signInGoogleBtn')}
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={authBusy}
+                  onClick={() => signInWithOAuth('azure').catch((e) => setAuthError(e.message))}
+                >
+                  {t('signInMicrosoftBtn')}
+                </button>
+              </div>
+              {authError && (
+                <div className="error" role="alert">
+                  {authError}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       <section className="card">
         <h3>{t('backupTitle')}</h3>

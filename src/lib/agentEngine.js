@@ -388,10 +388,13 @@ export function executeAgentTool(rawState, toolName, args = {}) {
     }
 
     case 'create_job': {
+      const now = new Date().toISOString();
       const job = {
         id: makeId(),
         date: String(input.date || localDate()).trim(),
-        created: new Date().toISOString(),
+        created: now,
+        updated_at: now,
+        deleted_at: null,
         customer: String(input.customer || '').trim(),
         site: String(input.site || '').trim(),
         job_number: String(input.job_number || '').trim(),
@@ -550,6 +553,7 @@ export function executeAgentTool(rawState, toolName, args = {}) {
         input.equipment_id !== undefined
           ? String(input.equipment_id).trim()
           : job.equipment?.id || '';
+      const now = new Date().toISOString();
       const record = {
         id: makeId(),
         source_id: `src-${makeId()}`,
@@ -558,10 +562,13 @@ export function executeAgentTool(rawState, toolName, args = {}) {
         site: job.site,
         equipment_id: equipmentId,
         equipment: { ...job.equipment, id: equipmentId },
-        time: input.time || new Date().toISOString(),
+        time: input.time || now,
+        updated_at: now,
+        deleted_at: null,
         text,
         image: null,
         audio: null,
+        media: [],
         gps: input.gps || null,
         tags: Array.isArray(input.tags) ? input.tags.map(String) : [],
         ai_status: 'local',
@@ -585,6 +592,7 @@ export function executeAgentTool(rawState, toolName, args = {}) {
       const updated = {
         ...existing,
         text: nextText,
+        updated_at: new Date().toISOString(),
         tags: Array.isArray(input.tags) ? input.tags.map(String) : existing.tags,
         ai_refined_text:
           input.ai_refined_text !== undefined

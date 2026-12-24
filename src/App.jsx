@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { emptyState, loadState, saveState } from './lib/storage.js';
+import { emptyState } from './lib/storage.js';
+import { createRepo } from './lib/db/repo.js';
+import {
+  getSession,
+  isCloudConfigured,
+  onAuthChange,
+  signOut,
+} from './lib/auth/authClient.js';
+import { createSyncEngine } from './lib/sync/syncEngine.js';
+import { createSupabaseAdapter } from './lib/sync/supabaseAdapter.js';
 import { equipmentLabel, localDate, makeId } from './lib/format.js';
 import { generateWorkLog } from './lib/extraction.js';
 import { mergeBackup, replaceWithBackup } from './lib/backup.js';
@@ -76,6 +85,11 @@ export default function App() {
   const [state, setState] = useState(emptyState);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const repoRef = useRef(null);
+  const syncEngineRef = useRef(null);
+  const cloudConfigured = isCloudConfigured();
+  const [session, setSession] = useState(null);
+  const [syncStatus, setSyncStatus] = useState({ state: 'signed_out', pending: 0 });
   const [view, setView] = useState('jobs');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -152,8 +166,11 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    loadState()
-      .then(({ state: loaded }) => {
+    createRepo()
+      .then(async (repo) => {
+        if (!active) return;
+        repoRef.current = repo;
+        const loaded = await repo.loadSnapshot();
         if (!active) return;
         const picked =
           loaded.jobs.find((j) => j.id === loaded.currentJobId) ||
@@ -177,15 +194,76 @@ export default function App() {
     };
   }, []);
 
+  // Optional cloud auth & background sync (inert when Supabase is not configured)
+  useEffect(() => {
+    if (!cloudConfigured) return;
+    let unsub = () => {};
+    let active = true;
+    getSession()
+      .then((s) => {
+        if (active) setSession(s);
+      })
+      .catch(() => {});
+    onAuthChange((s) => {
+      if (active) setSession(s);
+    })
+      .then((fn) => {
+        unsub = fn;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [cloudConfigured]);
+
+  useEffect(() => {
+    if (!cloudConfigured || !session || !repoRef.current) {
+      syncEngineRef.current?.stop();
+      syncEngineRef.current = null;
+      return;
+    }
+    const engine = createSyncEngine({
+      repo: repoRef.current,
+      adapter: createSupabaseAdapter(),
+      onStatus: async (status) => {
+        setSyncStatus(status);
+        if (status.state === 'idle' && status.pulled > 0 && repoRef.current) {
+          try {
+            const refreshed = await repoRef.current.loadSnapshot();
+            setState((prev) => ({
+              ...refreshed,
+              currentJobId: refreshed.currentJobId || prev.currentJobId,
+            }));
+          } catch (_) {
+            // keep current UI state if refresh fails
+          }
+        }
+      },
+    });
+    syncEngineRef.current = engine;
+    engine.start();
+    return () => {
+      engine.stop();
+      syncEngineRef.current = null;
+    };
+  }, [cloudConfigured, session]);
+
   const persist = useCallback(
     async (nextState) => {
       stateRef.current = nextState;
       setState(nextState);
       try {
-        await saveState(nextState);
+        if (!repoRef.current) {
+          repoRef.current = await createRepo();
+        }
+        await repoRef.current.saveSnapshot(nextState);
         setPending(false);
         setStorageUnavailable(false);
         setSaveError('');
+        if (syncEngineRef.current) {
+          syncEngineRef.current.syncOnce();
+        }
         return true;
       } catch (err) {
         setPending(true);
@@ -285,7 +363,9 @@ export default function App() {
               };
             }),
           };
-          saveState(next).catch(() => {});
+          if (repoRef.current) {
+            repoRef.current.saveSnapshot(next).catch(() => {});
+          }
           return next;
         });
       })
@@ -570,6 +650,11 @@ export default function App() {
         return { ...prev, log: copy };
       });
     } else {
+      if (repoRef.current && nextLog.job_id) {
+        repoRef.current
+          .saveReportVersion({ job_id: nextLog.job_id, log: nextLog })
+          .catch(() => {});
+      }
       navigator.vibrate?.(30);
     }
   };
@@ -792,6 +877,39 @@ export default function App() {
     setView('jobs');
   };
 
+  const handleSignOut = async () => {
+    const unsynced = repoRef.current ? await repoRef.current.countOutbox().catch(() => 0) : 0;
+    const doSignOut = async () => {
+      await signOut();
+      setSession(null);
+      setSyncStatus({ state: 'signed_out', pending: unsynced });
+    };
+    if (unsynced > 0) {
+      setConfirmDialog({
+        title: t('signOutBtn'),
+        message: t('signOutUnsyncedWarn', { count: unsynced }),
+        confirmLabel: t('signOutBtn'),
+        danger: false,
+        onConfirm: doSignOut,
+      });
+      return;
+    }
+    await doSignOut();
+  };
+
+  const syncChipLabel =
+    !cloudConfigured || !session
+      ? null
+      : syncStatus.state === 'syncing'
+        ? t('syncSyncing')
+        : syncStatus.state === 'error'
+          ? t('syncError')
+          : syncStatus.state === 'offline'
+            ? t('syncOffline')
+            : syncStatus.pending > 0
+              ? t('syncPending', { count: syncStatus.pending })
+              : t('syncIdle');
+
   const tabs = [
     [
       'jobs',
@@ -864,7 +982,7 @@ export default function App() {
           <div className="header-sub">{currentJobSubtitle}</div>
         </button>
         <div className={`net-pill${isOnline ? '' : ' offline'}`} role="status">
-          {isOnline ? t('online') : t('offline')}
+          {syncChipLabel || (isOnline ? t('online') : t('offline'))}
         </div>
       </header>
 
@@ -976,6 +1094,11 @@ export default function App() {
             onRestoreBackup={handleRestoreBackup}
             onClearData={handleClearData}
             onRequestConfirm={setConfirmDialog}
+            cloudConfigured={cloudConfigured}
+            session={session}
+            syncStatus={syncStatus}
+            onSyncNow={() => syncEngineRef.current?.syncOnce()}
+            onSignOut={handleSignOut}
           />
         )}
 

@@ -1,6 +1,8 @@
 # Dependencies / 依赖
 node_modules/
 dist/
+sitemark-data.json
+supabase/.temp/
 
 # Builder tool homes & config (contain credentials/config, never commit)
 codex-home/

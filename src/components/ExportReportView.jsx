@@ -7,6 +7,7 @@ import {
 } from '../lib/format.js';
 import { buildWatermarkText, sanitizeWatermark } from '../lib/watermark.js';
 import { workLogToMarkdown } from '../lib/markdown.js';
+import { buildWorkLogPdf, downloadPdf, sharePdf } from '../lib/pdf/pdfReport.js';
 import { createTranslator } from '../lib/i18n.js';
 
 function downloadText(content, filename, mimeType) {
@@ -44,6 +45,8 @@ export default function ExportReportView({
   const [editModel, setEditModel] = useState('');
   const [editError, setEditError] = useState('');
   const [exportNotice, setExportNotice] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [exportSheetOpen, setExportSheetOpen] = useState(false);
 
   const exportDialogRef = useRef(null);
@@ -179,6 +182,35 @@ export default function ExportReportView({
     setExportSheetOpen(false);
   };
 
+  const handlePdfExport = async (mode = 'download') => {
+    if (!hasRecords || pdfBusy) return;
+    setPdfBusy(true);
+    setExportError('');
+    setExportNotice('');
+    try {
+      const bytes = await buildWorkLogPdf({
+        job: log?.job || currentJob,
+        records: jobRecords,
+        log,
+        lang,
+        watermark: wmSettings,
+      });
+      const slug = (currentJob?.date || 'work-log').replace(/[^\w-]+/g, '-');
+      const filename = `sitemark-${slug}.pdf`;
+      if (mode === 'share') {
+        await sharePdf(bytes, filename);
+      } else {
+        downloadPdf(bytes, filename);
+      }
+      setExportNotice(t('pdfGeneratedMsg'));
+      setExportSheetOpen(false);
+    } catch (err) {
+      setExportError(`${t('pdfErrorMsg')}: ${err.message}`);
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
   const job = log?.job || {};
   const equipTitle = equipmentLabel(job.equipment);
   const heading = [
@@ -273,6 +305,11 @@ export default function ExportReportView({
         {exportNotice && (
           <div className="confirmed" role="status">
             {exportNotice}
+          </div>
+        )}
+        {exportError && (
+          <div className="error" role="alert">
+            {exportError}
           </div>
         )}
       </section>
@@ -641,6 +678,24 @@ export default function ExportReportView({
         <div className="row">
           <button
             type="button"
+            disabled={!ready || pdfBusy}
+            onClick={() => handlePdfExport('download')}
+          >
+            {pdfBusy ? t('generatingPdf') : t('downloadPdfBtn')}
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={!ready || pdfBusy}
+            onClick={() => handlePdfExport('share')}
+          >
+            {t('sharePdfBtn')}
+          </button>
+        </div>
+        <div className="row" style={{ marginTop: 8 }}>
+          <button
+            type="button"
+            className="secondary"
             disabled={!ready}
             onClick={() => {
               setExportSheetOpen(false);

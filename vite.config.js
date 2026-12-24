@@ -25,7 +25,7 @@ function offlinePrecachePlugin() {
             walk(full);
           } else {
             const rel = '/' + path.relative(distDir, full).replace(/\\/g, '/');
-            if (rel !== '/sw.js' && !rel.endsWith('.map')) {
+            if (rel !== '/sw.js' && !rel.endsWith('.map') && !rel.startsWith('/fonts/')) {
               assets.push(rel);
             }
           }
