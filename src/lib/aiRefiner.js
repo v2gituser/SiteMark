@@ -12,21 +12,46 @@ export function aiStatusLabel(status, lang = 'en') {
   return map[status] || map.local;
 }
 
+/**
+ * Resolve the AI refinement endpoint:
+ *  1. Explicit `VITE_AI_REFINE_ENDPOINT` if provided
+ *  2. Otherwise, the Supabase Edge Function `${VITE_SUPABASE_URL}/functions/v1/ai-refine`
+ *     authenticated with the signed-in user's session JWT (no client API key!).
+ */
+export function resolveAiRefineEndpoint(config = {}) {
+  if (config?.endpoint) return config.endpoint;
+  if (config?.supabaseUrl) {
+    return `${String(config.supabaseUrl).replace(/\/$/, '')}/functions/v1/ai-refine`;
+  }
+  return '';
+}
+
 export function isAIRefinerConfigured(config = {}) {
-  return Boolean(config?.endpoint);
+  const endpoint = resolveAiRefineEndpoint(config);
+  if (!endpoint) return false;
+  if (!config?.endpoint && config?.supabaseUrl) {
+    return Boolean(config?.accessToken);
+  }
+  return true;
 }
 
 export async function refineEntriesOnline(entries, config = {}) {
+  const endpoint = resolveAiRefineEndpoint(config);
   if (!isAIRefinerConfigured(config) || !entries.length) {
     return null;
   }
 
-  const response = await fetch(config.endpoint, {
+  const headers = { 'Content-Type': 'application/json' };
+  if (config?.accessToken) {
+    headers.Authorization = `Bearer ${config.accessToken}`;
+  }
+  if (config?.supabaseAnonKey) {
+    headers.apikey = config.supabaseAnonKey;
+  }
+
+  const response = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
-    },
+    headers,
     body: JSON.stringify({
       entries: entries.map((e) => ({
         id: e.id,

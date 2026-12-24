@@ -125,7 +125,7 @@ export async function createRepo() {
     });
   }
 
-  async function saveReportVersion({ job_id, log, pdf_blob = null, sha256 = null }) {
+  async function saveReportVersion({ job_id, org_id = null, log, pdf_blob = null, sha256 = null }) {
     const existing = await tx(db, [STORES.reports], 'readonly', (t) =>
       reqP(t.objectStore(STORES.reports).index('job_id').getAll(job_id))
     );
@@ -135,6 +135,7 @@ export async function createRepo() {
     const reportRow = {
       id: `rep-${makeId()}`,
       job_id,
+      org_id,
       version,
       log,
       confirmed_at: log?.confirmed_at || now,

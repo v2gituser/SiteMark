@@ -53,6 +53,40 @@ export function createSupabaseAdapter() {
       return path;
     },
 
+    async uploadReport(reportRow) {
+      const sb = await getSupabase();
+      const { data: userData } = await sb.auth.getUser();
+      let pdfPath = reportRow.pdf_path || null;
+
+      if (reportRow.pdf_blob && userData?.user?.id) {
+        pdfPath = `${userData.user.id}/${reportRow.job_id}/v${reportRow.version || 1}.pdf`;
+        const { error: uploadErr } = await sb.storage
+          .from('reports')
+          .upload(pdfPath, reportRow.pdf_blob, {
+            contentType: 'application/pdf',
+            upsert: false,
+          });
+        if (uploadErr && !String(uploadErr.message || '').toLowerCase().includes('already exists')) {
+          throw uploadErr;
+        }
+      }
+
+      const { error } = await sb.from('reports').insert({
+        org_id: reportRow.org_id || null,
+        job_id: reportRow.job_id,
+        version: reportRow.version || 1,
+        log: reportRow.log,
+        confirmed_at: reportRow.confirmed_at,
+        confirmed_by: reportRow.confirmed_by || '',
+        pdf_path: pdfPath,
+        pdf_sha256: reportRow.pdf_sha256 || null,
+      });
+      if (error && error.code !== '23505') {
+        throw error;
+      }
+      return { pdf_path: pdfPath };
+    },
+
     async pullRows(entity, cursor) {
       const sb = await getSupabase();
       let q = sb

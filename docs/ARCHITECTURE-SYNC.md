@@ -1,6 +1,6 @@
 # Cloud Sync, Login & PDF — Architecture Skeleton
 
-Status: **Phase 0 & Phase 1 implemented** (wired into `App.jsx`, `ExportReportView.jsx`, and `SettingsView.jsx`). Cloud sync remains optional and inert unless `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` are configured.
+Status: **Phase 0, 1, 2 & 3 implemented** (wired into `App.jsx`, `ExportReportView.jsx`, `SettingsView.jsx`, Supabase migrations, and Edge Functions). Cloud sync & company features remain optional and completely inert unless `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` are configured.
 
 ## Decisions
 
@@ -16,19 +16,23 @@ Status: **Phase 0 & Phase 1 implemented** (wired into `App.jsx`, `ExportReportVi
 ## File map
 
 ```text
-src/lib/db/schema.js            IndexedDB v2 stores (jobs, records, media, reports, outbox, meta) + v1 migration stub
+src/lib/db/schema.js            IndexedDB v2 stores (jobs, records, media, reports, outbox, meta) + v1 migration
 src/lib/db/repo.js              Repository API; every write stamps updated_at/device_id and enqueues outbox atomically
-src/lib/auth/authClient.js      Optional Supabase auth (email OTP, Google, Microsoft, SSO); lazy SDK import
+src/lib/auth/authClient.js      Optional Supabase auth (email OTP, Google, Microsoft, SAML SSO); lazy SDK import
+src/lib/org/orgClient.js        Organizations, invites, roles, API keys, webhooks, and supervisor review queue
 src/lib/sync/syncAdapter.js     SyncAdapter contract + noopAdapter
-src/lib/sync/supabaseAdapter.js Supabase push/pull/media upload
-src/lib/sync/syncEngine.js      Outbox push, cursor pull, LWW conflict resolution, online/visibility triggers
+src/lib/sync/supabaseAdapter.js Supabase push/pull (LWW RPCs), media upload, and confirmed report PDF upload
+src/lib/sync/syncEngine.js      Outbox push (jobs, records, media, reports), cursor pull, LWW conflict resolution, retry backoff
 src/lib/pdf/pdfReport.js        buildWorkLogPdf / downloadPdf / sharePdf / sha256Hex
-src/lib/pdf/fontLoader.js       Lazy CJK font fetch + Cache API
-supabase/migrations/0001_init.sql  Tables, RLS, storage buckets/policies
-supabase/functions/ai-refine     Server-side AI refinement (removes key from client bundle)
-supabase/functions/dispatch-webhook  HMAC-signed report.confirmed webhooks
-supabase/functions/api           Read-only REST API for company systems
-.env.example                     Client + server configuration
+src/lib/pdf/fontLoader.js       Lazy CJK font fetch (`public/fonts/NotoSansSC-Regular.ttf`) + Cache API
+src/lib/integrations/enterpriseAdapters.js  SAP PM, IBM Maximo, and ServiceNow webhook payload adapters
+supabase/migrations/0001_init.sql                  Tables, RLS, LWW RPCs, storage buckets/policies
+supabase/migrations/0002_phase2_org_and_review.sql Org invites/RPCs, supervisor review queue, AI usage limits, webhook formats
+supabase/functions/ai-refine         Server-side AI refinement with per-user rate limiting (no client API key)
+supabase/functions/dispatch-webhook  HMAC-signed report.confirmed webhooks + retries + SAP PM / Maximo / ServiceNow formats
+supabase/functions/api               Paginated read-only REST API for company systems
+supabase/functions/mcp               Remote Streamable HTTP MCP endpoint authenticated by org API keys
+.env.example                         Client + server configuration
 ```
 
 ## Sync flow
@@ -67,13 +71,13 @@ sequenceDiagram
 - [x] Sign-out flow that never discards unsynced outbox rows
 
 ### Phase 2 — company
-- [ ] Organizations, invites, roles (technician / supervisor / admin)
-- [ ] Confirmed report upload (log + PDF + sha256) → webhook dispatch
-- [ ] API key management UI; `api` function pagination
-- [ ] Point `aiRefiner.js` at `functions/ai-refine`; remove `VITE_AI_REFINE_KEY`
+- [x] Organizations, invites, roles (technician / supervisor / admin)
+- [x] Confirmed report upload (log + PDF + sha256) → webhook dispatch
+- [x] API key management UI; `api` function pagination
+- [x] Point `aiRefiner.js` at `functions/ai-refine`; remove `VITE_AI_REFINE_KEY`
 
 ### Phase 3
-- [ ] SAML SSO by email domain, supervisor review queue, remote MCP endpoint, SAP PM / Maximo / ServiceNow adapters
+- [x] SAML SSO by email domain, supervisor review queue, remote MCP endpoint, SAP PM / Maximo / ServiceNow adapters
 
 ## Local setup (when starting Phase 1)
 

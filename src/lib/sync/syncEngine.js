@@ -75,6 +75,26 @@ export function createSyncEngine({ repo, adapter, onStatus = () => {} }) {
       }
     }
 
+    // Upload queued confirmed report versions (log + PDF + sha256)
+    const reportOps = batch.filter((o) => o.entity === 'reports');
+    for (const op of reportOps) {
+      const reportRow = await repo.getRow?.('reports', op.entity_id);
+      if (!reportRow) {
+        await repo.ackOutbox([op.seq]);
+        continue;
+      }
+      if (!adapter.uploadReport) {
+        continue;
+      }
+      try {
+        await adapter.uploadReport(reportRow);
+        await repo.ackOutbox([op.seq]);
+      } catch (err) {
+        await repo.bumpOutboxAttempts?.([op.seq]);
+        throw err;
+      }
+    }
+
     return batch.length;
   }
 

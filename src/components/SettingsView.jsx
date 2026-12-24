@@ -1,11 +1,26 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createTranslator } from '../lib/i18n.js';
 import { validateBackup } from '../lib/backup.js';
 import {
+  signInWithCompanySSO,
   signInWithEmailOtp,
   signInWithOAuth,
   verifyEmailOtp,
 } from '../lib/auth/authClient.js';
+import {
+  acceptOrgInvite,
+  createApiKey,
+  createOrganization,
+  createWebhook,
+  deleteWebhook,
+  inviteOrgMember,
+  listApiKeys,
+  listMyOrganizations,
+  listOrgReportsForReview,
+  listWebhooks,
+  reviewOrgReport,
+  revokeApiKey,
+} from '../lib/org/orgClient.js';
 
 export default function SettingsView({
   lang = 'en',
@@ -22,6 +37,8 @@ export default function SettingsView({
   cloudConfigured = false,
   session = null,
   syncStatus = null,
+  activeOrgId = null,
+  onSelectOrg,
   onSyncNow,
   onSignOut,
 }) {
@@ -34,8 +51,56 @@ export default function SettingsView({
   const [authEmail, setAuthEmail] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
+  const [ssoDomain, setSsoDomain] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
+
+  // Phase 2 & 3 company state (only loaded when signed in)
+  const [orgs, setOrgs] = useState([]);
+  const [orgName, setOrgName] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState('technician');
+  const [inviteToken, setInviteToken] = useState('');
+  const [createdInviteToken, setCreatedInviteToken] = useState('');
+  const [apiKeys, setApiKeys] = useState([]);
+  const [newKeyName, setNewKeyName] = useState('');
+  const [createdApiKey, setCreatedApiKey] = useState('');
+  const [webhooks, setWebhooks] = useState([]);
+  const [newWebhookUrl, setNewWebhookUrl] = useState('');
+  const [newWebhookFormat, setNewWebhookFormat] = useState('sitemark');
+  const [createdWebhookSecret, setCreatedWebhookSecret] = useState('');
+  const [reviewReports, setReviewReports] = useState([]);
+  const [orgError, setOrgError] = useState('');
+
+  const activeOrg = orgs.find((o) => o.id === activeOrgId) || null;
+  const isOrgAdmin = activeOrg?.role === 'admin';
+  const isOrgSupervisor = activeOrg?.role === 'supervisor' || isOrgAdmin;
+
+  useEffect(() => {
+    if (!cloudConfigured || !session) {
+      setOrgs([]);
+      return;
+    }
+    listMyOrganizations()
+      .then(setOrgs)
+      .catch(() => {});
+  }, [cloudConfigured, session]);
+
+  useEffect(() => {
+    if (!cloudConfigured || !session || !activeOrgId) {
+      setApiKeys([]);
+      setWebhooks([]);
+      setReviewReports([]);
+      return;
+    }
+    if (isOrgAdmin) {
+      listApiKeys(activeOrgId).then(setApiKeys).catch(() => {});
+      listWebhooks(activeOrgId).then(setWebhooks).catch(() => {});
+    }
+    if (isOrgSupervisor) {
+      listOrgReportsForReview(activeOrgId).then(setReviewReports).catch(() => {});
+    }
+  }, [cloudConfigured, session, activeOrgId, isOrgAdmin, isOrgSupervisor]);
 
   const options = [
     ['en', 'English'],
@@ -264,12 +329,298 @@ export default function SettingsView({
                   {t('signInMicrosoftBtn')}
                 </button>
               </div>
+              <div className="row" style={{ marginTop: 10 }}>
+                <input
+                  placeholder={t('ssoDomainPlaceholder')}
+                  value={ssoDomain}
+                  onChange={(e) => setSsoDomain(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!ssoDomain.trim() || authBusy}
+                  onClick={() =>
+                    signInWithCompanySSO(ssoDomain.trim()).catch((e) => setAuthError(e.message))
+                  }
+                >
+                  {t('ssoSignInBtn')}
+                </button>
+              </div>
               {authError && (
                 <div className="error" role="alert">
                   {authError}
                 </div>
               )}
             </>
+          )}
+        </section>
+      )}
+
+      {cloudConfigured && session && (
+        <section className="card">
+          <h3>{t('orgSectionTitle')}</h3>
+          <label className="field-label">
+            {t('activeWorkspaceLabel')}
+            <select
+              value={activeOrgId || ''}
+              onChange={(e) => onSelectOrg?.(e.target.value || null)}
+            >
+              <option value="">{t('personalWorkspaceOption')}</option>
+              {orgs.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name} ({o.role})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="row" style={{ marginTop: 8 }}>
+            <input
+              placeholder={t('newOrgPlaceholder')}
+              value={orgName}
+              onChange={(e) => setOrgName(e.target.value)}
+            />
+            <button
+              type="button"
+              className="secondary"
+              disabled={!orgName.trim()}
+              onClick={async () => {
+                setOrgError('');
+                try {
+                  const created = await createOrganization(orgName);
+                  setOrgs((prev) => [...prev, created]);
+                  onSelectOrg?.(created.id);
+                  setOrgName('');
+                } catch (err) {
+                  setOrgError(err.message);
+                }
+              }}
+            >
+              {t('createOrgBtn')}
+            </button>
+          </div>
+
+          <div className="row" style={{ marginTop: 8 }}>
+            <input
+              placeholder={t('acceptInvitePlaceholder')}
+              value={inviteToken}
+              onChange={(e) => setInviteToken(e.target.value)}
+            />
+            <button
+              type="button"
+              className="secondary"
+              disabled={!inviteToken.trim()}
+              onClick={async () => {
+                setOrgError('');
+                try {
+                  await acceptOrgInvite(inviteToken);
+                  setOrgs(await listMyOrganizations());
+                  setInviteToken('');
+                } catch (err) {
+                  setOrgError(err.message);
+                }
+              }}
+            >
+              {t('acceptInviteBtn')}
+            </button>
+          </div>
+
+          {isOrgAdmin && (
+            <>
+              <h4 style={{ marginTop: 14 }}>{t('inviteMemberTitle')}</h4>
+              <div className="row">
+                <input
+                  type="email"
+                  placeholder={t('emailPlaceholder')}
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                />
+                <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}>
+                  <option value="technician">technician</option>
+                  <option value="supervisor">supervisor</option>
+                  <option value="admin">admin</option>
+                </select>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!inviteEmail.trim()}
+                  onClick={async () => {
+                    setOrgError('');
+                    try {
+                      const inv = await inviteOrgMember(activeOrgId, inviteEmail, inviteRole);
+                      setCreatedInviteToken(inv.token);
+                      setInviteEmail('');
+                    } catch (err) {
+                      setOrgError(err.message);
+                    }
+                  }}
+                >
+                  {t('inviteBtn')}
+                </button>
+              </div>
+              {createdInviteToken && (
+                <p className="confirmed" role="status">
+                  {t('inviteTokenLabel')}: <code>{createdInviteToken}</code>
+                </p>
+              )}
+
+              <h4 style={{ marginTop: 14 }}>{t('apiKeysTitle')}</h4>
+              <div className="row">
+                <input
+                  placeholder={t('apiKeyNamePlaceholder')}
+                  value={newKeyName}
+                  onChange={(e) => setNewKeyName(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!newKeyName.trim()}
+                  onClick={async () => {
+                    setOrgError('');
+                    try {
+                      const { record, plaintextKey } = await createApiKey(activeOrgId, newKeyName);
+                      setApiKeys((prev) => [record, ...prev]);
+                      setCreatedApiKey(plaintextKey);
+                      setNewKeyName('');
+                    } catch (err) {
+                      setOrgError(err.message);
+                    }
+                  }}
+                >
+                  {t('createApiKeyBtn')}
+                </button>
+              </div>
+              {createdApiKey && (
+                <p className="need" role="status">
+                  {t('apiKeyOnceHint')}: <code>{createdApiKey}</code>
+                </p>
+              )}
+              {apiKeys.map((k) => (
+                <div key={k.id} className="row" style={{ marginTop: 6 }}>
+                  <span>
+                    {k.name} (<code>{k.key_prefix}…</code>)
+                    {k.revoked_at ? ` · ${t('revokedLabel')}` : ''}
+                  </span>
+                  {!k.revoked_at && (
+                    <button
+                      type="button"
+                      className="danger"
+                      onClick={async () => {
+                        await revokeApiKey(k.id);
+                        setApiKeys(await listApiKeys(activeOrgId));
+                      }}
+                    >
+                      {t('revokeBtn')}
+                    </button>
+                  )}
+                </div>
+              ))}
+
+              <h4 style={{ marginTop: 14 }}>{t('webhooksTitle')}</h4>
+              <div className="row">
+                <input
+                  type="url"
+                  placeholder="https://company.example/webhook"
+                  value={newWebhookUrl}
+                  onChange={(e) => setNewWebhookUrl(e.target.value)}
+                />
+                <select
+                  value={newWebhookFormat}
+                  onChange={(e) => setNewWebhookFormat(e.target.value)}
+                >
+                  <option value="sitemark">SiteMark JSON</option>
+                  <option value="sap_pm">SAP PM</option>
+                  <option value="maximo">IBM Maximo</option>
+                  <option value="servicenow">ServiceNow</option>
+                </select>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!newWebhookUrl.trim()}
+                  onClick={async () => {
+                    setOrgError('');
+                    try {
+                      const { record, secret } = await createWebhook(
+                        activeOrgId,
+                        newWebhookUrl,
+                        newWebhookFormat
+                      );
+                      setWebhooks((prev) => [record, ...prev]);
+                      setCreatedWebhookSecret(secret);
+                      setNewWebhookUrl('');
+                    } catch (err) {
+                      setOrgError(err.message);
+                    }
+                  }}
+                >
+                  {t('addWebhookBtn')}
+                </button>
+              </div>
+              {createdWebhookSecret && (
+                <p className="need" role="status">
+                  {t('webhookSecretLabel')}: <code>{createdWebhookSecret}</code>
+                </p>
+              )}
+              {webhooks.map((wh) => (
+                <div key={wh.id} className="row" style={{ marginTop: 6 }}>
+                  <span>
+                    {wh.url} ({wh.format || 'sitemark'})
+                  </span>
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={async () => {
+                      await deleteWebhook(wh.id);
+                      setWebhooks((prev) => prev.filter((x) => x.id !== wh.id));
+                    }}
+                  >
+                    {t('deleteBtn')}
+                  </button>
+                </div>
+              ))}
+            </>
+          )}
+
+          {isOrgSupervisor && reviewReports.length > 0 && (
+            <>
+              <h4 style={{ marginTop: 14 }}>{t('reviewQueueTitle')}</h4>
+              {reviewReports.map((rep) => (
+                <div key={rep.id} className="need" style={{ marginTop: 6 }}>
+                  <strong>
+                    v{rep.version} · {rep.confirmed_by || t('unknownJob')} · {rep.review_status}
+                  </strong>
+                  {rep.review_status === 'pending' && (
+                    <div className="row" style={{ marginTop: 6 }}>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await reviewOrgReport(rep.id, 'approved');
+                          setReviewReports(await listOrgReportsForReview(activeOrgId));
+                        }}
+                      >
+                        {t('approveBtn')}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={async () => {
+                          await reviewOrgReport(rep.id, 'changes_requested');
+                          setReviewReports(await listOrgReportsForReview(activeOrgId));
+                        }}
+                      >
+                        {t('requestChangesBtn')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </>
+          )}
+
+          {orgError && (
+            <div className="error" role="alert">
+              {orgError}
+            </div>
           )}
         </section>
       )}

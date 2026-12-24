@@ -9,6 +9,16 @@ import {
   createEmptyState,
   executeAgentTool,
 } from '../src/lib/agentEngine.js';
+import {
+  formatWebhookPayload,
+  toMaximoWorkOrder,
+  toSapPmNotification,
+  toServiceNowIncident,
+} from '../src/lib/integrations/enterpriseAdapters.js';
+import {
+  isAIRefinerConfigured,
+  resolveAiRefineEndpoint,
+} from '../src/lib/aiRefiner.js';
 
 const ROOT = process.cwd();
 
@@ -210,4 +220,68 @@ test('MCP stdio server handles initialize, tools/list, tools/call, and resources
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Phase 2/3: enterprise adapters (SAP PM, Maximo, ServiceNow) and server-side AI refiner config', () => {
+  const sampleReport = {
+    id: 'rep-123',
+    job_id: 'job-1',
+    version: 2,
+    confirmed_at: '2026-12-25T00:00:00Z',
+    confirmed_by: 'Zhang Wei',
+    pdf_url: 'https://example.com/v2.pdf',
+    pdf_sha256: 'abc123',
+    log: {
+      job: {
+        customer: 'East Mfg',
+        site: 'Line 2',
+        job_number: 'WO-99',
+        equipment: { id: 'PUMP-01' },
+      },
+      equipment: [
+        {
+          equipment_id: 'PUMP-01',
+          readings: [{ name: '电压', value: 380, unit: 'V', source_ids: ['src-1'] }],
+          parts_used: [{ name: 'bearing', model: '6205', qty: 1, source_ids: ['src-2'] }],
+        },
+      ],
+      open_issues: [],
+      follow_ups: [{ text: '下周一复检', due: '下周一', source_ids: ['src-3'] }],
+      safety: [{ text: '安全隐患', severity: 'high', source_ids: ['src-3'] }],
+    },
+  };
+
+  const sap = toSapPmNotification(sampleReport);
+  assert.equal(sap.System, 'SAP_PM');
+  assert.equal(sap.NotificationType, 'M2');
+  assert.equal(sap.Priority, '1');
+  assert.equal(sap.MeasurementDocuments[0].ReadingValue, 380);
+  assert.equal(sap.MaterialMovements[0].PartNumber, '6205');
+
+  const maximo = toMaximoWorkOrder(sampleReport);
+  assert.equal(maximo.system, 'IBM_MAXIMO');
+  assert.equal(maximo.wonum, 'WO-99');
+  assert.equal(maximo.status, 'COMP');
+  assert.equal(maximo.matusetrans[0].quantity, 1);
+
+  const snow = toServiceNowIncident(sampleReport);
+  assert.equal(snow.system, 'SERVICENOW');
+  assert.equal(snow.cmdb_ci, 'PUMP-01');
+  assert.equal(snow.urgency, '1');
+  assert.ok(snow.work_notes.includes('380 V'));
+
+  assert.equal(formatWebhookPayload('sap_pm', sampleReport).format, 'sap_pm');
+  assert.equal(formatWebhookPayload('maximo', sampleReport).format, 'maximo');
+  assert.equal(formatWebhookPayload('servicenow', sampleReport).format, 'servicenow');
+
+  // Server-side AI refiner uses Supabase Edge Function + session JWT (no client API key)
+  assert.equal(
+    resolveAiRefineEndpoint({ supabaseUrl: 'https://demo.supabase.co/' }),
+    'https://demo.supabase.co/functions/v1/ai-refine'
+  );
+  assert.equal(isAIRefinerConfigured({ supabaseUrl: 'https://demo.supabase.co' }), false);
+  assert.equal(
+    isAIRefinerConfigured({ supabaseUrl: 'https://demo.supabase.co', accessToken: 'jwt' }),
+    true
+  );
 });

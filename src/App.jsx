@@ -14,6 +14,7 @@ import { generateWorkLog } from './lib/extraction.js';
 import { mergeBackup, replaceWithBackup } from './lib/backup.js';
 import { AGENT_TOOLS, executeAgentTool } from './lib/agentEngine.js';
 import { isAIRefinerConfigured, refineEntriesOnline } from './lib/aiRefiner.js';
+import { buildWorkLogPdf, sha256Hex } from './lib/pdf/pdfReport.js';
 import { createTranslator, getInitialLang, saveLang } from './lib/i18n.js';
 import JobsView from './components/JobsView.jsx';
 import WorkLogView from './components/WorkLogView.jsx';
@@ -26,13 +27,13 @@ import JobDetailsView from './components/JobDetailsView.jsx';
 import RecycleBinView from './components/RecycleBinView.jsx';
 import ConfirmDialog from './components/ConfirmDialog.jsx';
 
-const AI_CONFIG = {
-  endpoint: import.meta.env.VITE_AI_REFINE_ENDPOINT || '',
-  apiKey: import.meta.env.VITE_AI_REFINE_KEY || '',
-};
+const AI_ENDPOINT_ENV = import.meta.env.VITE_AI_REFINE_ENDPOINT || '';
+const SUPABASE_URL_ENV = import.meta.env.VITE_SUPABASE_URL || '';
+const SUPABASE_ANON_ENV = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 
 const CONTRAST_KEY = 'sitemark-contrast';
 const OWNER_KEY = 'sitemark-owner';
+const ORG_KEY = 'sitemark-org';
 
 function loadPref(key, fallback) {
   try {
@@ -81,6 +82,7 @@ export default function App() {
     () => loadPref(CONTRAST_KEY, 'normal') === 'high'
   );
   const [defaultOwner, setDefaultOwner] = useState(() => loadPref(OWNER_KEY, ''));
+  const [activeOrgId, setActiveOrgId] = useState(() => loadPref(ORG_KEY, '') || null);
 
   const [state, setState] = useState(emptyState);
   const stateRef = useRef(state);
@@ -107,7 +109,13 @@ export default function App() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
-  const aiConfigured = isAIRefinerConfigured(AI_CONFIG);
+  const aiConfig = {
+    endpoint: AI_ENDPOINT_ENV,
+    supabaseUrl: SUPABASE_URL_ENV,
+    supabaseAnonKey: SUPABASE_ANON_ENV,
+    accessToken: session?.access_token || '',
+  };
+  const aiConfigured = isAIRefinerConfigured(aiConfig);
 
   const showToast = useCallback((message, opts = {}) => {
     clearTimeout(snackbarTimerRef.current);
@@ -138,6 +146,12 @@ export default function App() {
   const handleChangeDefaultOwner = (value) => {
     setDefaultOwner(value);
     savePref(OWNER_KEY, value);
+  };
+
+  const handleSelectOrg = (orgId) => {
+    const next = orgId || null;
+    setActiveOrgId(next);
+    savePref(ORG_KEY, next || '');
   };
 
   useEffect(() => {
@@ -344,7 +358,7 @@ export default function App() {
       ),
     }));
 
-    refineEntriesOnline(queued, AI_CONFIG)
+    refineEntriesOnline(queued, aiConfig)
       .then((refinedList) => {
         if (cancelled || !refinedList) return;
         const byId = new Map(refinedList.map((item) => [item.id, item]));
@@ -394,7 +408,7 @@ export default function App() {
     : t('noJobSelectedHint');
 
   const handleNewJob = () => {
-    const job = createEmptyJob();
+    const job = { ...createEmptyJob(), org_id: activeOrgId };
     persist({
       ...state,
       jobs: [...state.jobs, job],
@@ -495,6 +509,7 @@ export default function App() {
       id: makeId(),
       source_id: `src-${makeId()}`,
       job_id: job.id,
+      org_id: job.org_id || activeOrgId || null,
       customer: job.customer,
       site: job.site,
       equipment_id: job.equipment.id,
@@ -651,9 +666,37 @@ export default function App() {
       });
     } else {
       if (repoRef.current && nextLog.job_id) {
-        repoRef.current
-          .saveReportVersion({ job_id: nextLog.job_id, log: nextLog })
-          .catch(() => {});
+        const jobRecords = state.records.filter((r) => r.job_id === nextLog.job_id);
+        const orgId = currentJob?.org_id || activeOrgId || null;
+        buildWorkLogPdf({
+          job: nextLog.job || currentJob,
+          records: jobRecords,
+          log: nextLog,
+          lang,
+          watermark: state.watermark,
+        })
+          .then(async (pdfBytes) => {
+            const pdfBlob = new Blob([pdfBytes], { type: 'application/pdf' });
+            const hash = await sha256Hex(pdfBytes);
+            await repoRef.current.saveReportVersion({
+              job_id: nextLog.job_id,
+              org_id: orgId,
+              log: nextLog,
+              pdf_blob: pdfBlob,
+              sha256: hash,
+            });
+            syncEngineRef.current?.syncOnce();
+          })
+          .catch(() => {
+            repoRef.current
+              ?.saveReportVersion({
+                job_id: nextLog.job_id,
+                org_id: orgId,
+                log: nextLog,
+              })
+              .then(() => syncEngineRef.current?.syncOnce())
+              .catch(() => {});
+          });
       }
       navigator.vibrate?.(30);
     }
@@ -1097,6 +1140,8 @@ export default function App() {
             cloudConfigured={cloudConfigured}
             session={session}
             syncStatus={syncStatus}
+            activeOrgId={activeOrgId}
+            onSelectOrg={handleSelectOrg}
             onSyncNow={() => syncEngineRef.current?.syncOnce()}
             onSignOut={handleSignOut}
           />
