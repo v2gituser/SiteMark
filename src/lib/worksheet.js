@@ -216,7 +216,12 @@ export function workLogToCsv({
       '';
     const bm = brandModelLabel(rec.equipment) || brandModelLabel(effectiveJob.equipment);
     const tags = (rec.tags || []).map((tg) => tagLabel(tg, lang)).join('; ');
-    const gps = rec.gps ? `${rec.gps.lat.toFixed(5)}, ${rec.gps.lng.toFixed(5)}` : '';
+    const lat = Number(rec.gps?.lat);
+    const lng = Number(rec.gps?.lng);
+    const gps =
+      rec.gps != null && Number.isFinite(lat) && Number.isFinite(lng)
+        ? `${lat.toFixed(5)}, ${lng.toFixed(5)}`
+        : '';
     const entryReadings = (readingsBySource.get(sid) || []).join('; ');
     const entryParts = (partsBySource.get(sid) || []).join('; ');
 

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import 'fake-indexeddb/auto';
 
 import { MESSAGES } from '../src/lib/i18n.js';
@@ -9,6 +10,10 @@ import { validateWebhookUrl } from '../src/lib/integrations/enterpriseAdapters.j
 import { validateBackup, mergeBackup } from '../src/lib/backup.js';
 import { createRepo } from '../src/lib/db/repo.js';
 import { createSyncEngine, resolveConflict } from '../src/lib/sync/syncEngine.js';
+import { buildWorkLogPdf } from '../src/lib/pdf/pdfReport.js';
+import { workLogToCsv } from '../src/lib/worksheet.js';
+import { buildWatermarkText } from '../src/lib/watermark.js';
+import { executeAgentTool } from '../src/lib/agentEngine.js';
 
 // Minimal Node polyfills for browser globals used by repo.js & syncEngine.js
 if (typeof globalThis.window === 'undefined') {
@@ -101,7 +106,7 @@ test('markdown export safely handles missing record time and escapes YAML backsl
   assert.match(md, /entry with timestamp/);
 });
 
-test('validateWebhookUrl blocks IPv4-mapped IPv6, ULA, link-local, and multicast ranges', () => {
+test('validateWebhookUrl blocks IPv4-mapped IPv6, ULA, link-local, transition ranges, multicast, and non-443 ports', () => {
   const blocked = [
     'https://[::ffff:7f00:1]/hook',
     'https://[::ffff:a9fe:a9fe]/latest/meta-data/',
@@ -114,12 +119,35 @@ test('validateWebhookUrl blocks IPv4-mapped IPv6, ULA, link-local, and multicast
     'https://[ff02::1]/hook',
     'https://224.0.0.1/hook',
     'https://255.255.255.255/hook',
+    'https://[64:ff9b::127.0.0.1]/hook',
+    'https://[64:ff9b::7f00:1]/hook',
+    'https://[2001::1]/hook',
+    'https://[2001:0:4136:e378::1]/hook',
+    'https://[2002:7f00:1::1]/hook',
+    'https://hooks.slack.com:8443/services/T/B/X',
   ];
   for (const url of blocked) {
     const res = validateWebhookUrl(url);
     assert.equal(res.ok, false, `Expected blocked SSRF URL: ${url}`);
   }
   assert.equal(validateWebhookUrl('https://hooks.slack.com/services/T/B/X').ok, true);
+  assert.equal(validateWebhookUrl('https://hooks.slack.com:443/services/T/B/X').ok, true);
+  assert.equal(validateWebhookUrl('https://[2606:4700:4700::1111]/hook').ok, true);
+});
+
+test('n8n workflow recipe enables rawBody and verifies HMAC fail-closed with timingSafeEqual', () => {
+  const raw = fs.readFileSync(
+    new URL('../integrations/n8n/sitemark-to-sheets-and-chat.json', import.meta.url),
+    'utf8'
+  );
+  const workflow = JSON.parse(raw);
+  const trigger = workflow.nodes.find((n) => n.name === 'SiteMark Webhook Trigger');
+  const verifier = workflow.nodes.find((n) => n.name === 'Verify HMAC-SHA256 Signature');
+  assert.equal(trigger?.parameters?.options?.rawBody, true);
+  const code = verifier?.parameters?.jsCode || '';
+  assert.ok(!code.includes('if (secret && sigHeader)'), 'Must fail closed when secret or header missing');
+  assert.ok(code.includes('timingSafeEqual'), 'Must use timingSafeEqual');
+  assert.ok(code.includes('rawBody'), 'Must verify raw body');
 });
 
 test('validateBackup validates trash, dedupes duplicate IDs, and normalizes missing times', () => {
@@ -257,4 +285,96 @@ test('syncEngine resolves LWW conflicts deterministically and pushes/pulls via a
   await engine.syncOnce();
   assert.ok(pushed.length > 0);
   assert.equal(statuses.at(-1)?.state, 'idle');
+});
+
+test('buildWorkLogPdf succeeds when technician notes contain unencodable emoji glyphs', async () => {
+  const bytes = await buildWorkLogPdf({
+    job: {
+      id: 'j-emoji',
+      date: '2026-12-25',
+      customer: 'Acme',
+      site: 'Bay 1',
+      job_number: 'WO-1',
+      equipment: { id: 'PUMP-01' },
+    },
+    records: [
+      {
+        id: 'r1',
+        source_id: 'r1',
+        time: '2026-12-25T09:00:00Z',
+        text: 'Pump OK 🔧 ⚠️ ✅',
+        tags: [],
+      },
+    ],
+    log: null,
+    lang: 'en',
+  });
+  assert.ok(bytes instanceof Uint8Array);
+  assert.ok(bytes.length > 100);
+});
+
+test('backup validation sanitizes gps and CSV/watermark tolerate malformed gps without throwing', () => {
+  const valid = validateBackup({
+    jobs: [{ id: 'j1', customer: 'Acme' }],
+    records: [
+      {
+        id: 'r-good',
+        job_id: 'j1',
+        time: '2026-12-25T10:00:00Z',
+        text: 'ok',
+        gps: { lat: '1.35208', lng: '103.81984' },
+      },
+      {
+        id: 'r-bad',
+        job_id: 'j1',
+        time: '2026-12-25T10:05:00Z',
+        text: 'bad gps',
+        gps: { lat: 'bad', lng: null },
+      },
+    ],
+  });
+
+  assert.deepEqual(valid.records[0].gps, { lat: 1.35208, lng: 103.81984 });
+  assert.equal(valid.records[1].gps, null);
+
+  // Direct calls with raw malformed gps must never throw toFixed TypeError
+  const rawBadRec = {
+    id: 'r-raw',
+    job_id: 'j1',
+    time: '2026-12-25T10:10:00Z',
+    text: 'raw bad gps',
+    gps: { lat: 'x', lng: undefined },
+  };
+  const csv = workLogToCsv({
+    job: { id: 'j1', date: '2026-12-25' },
+    records: [rawBadRec],
+    lang: 'en',
+  });
+  assert.ok(csv.includes('raw bad gps'));
+
+  const wm = buildWatermarkText({
+    record: rawBadRec,
+    job: { id: 'j1', date: '2026-12-25' },
+    settings: { enabled: true },
+    lang: 'en',
+  });
+  assert.equal(typeof wm, 'string');
+  assert.ok(wm.length > 0);
+});
+
+test('executeAgentTool returns cloned results so callers cannot mutate live state', () => {
+  const state = {
+    jobs: [{ id: 'j1', date: '2026-12-25', customer: 'Acme', site: 'S1', job_number: '', equipment: {} }],
+    records: [
+      { id: 'r1', job_id: 'j1', source_id: 'r1', time: '2026-12-25T10:00:00Z', text: 'original', tags: [] },
+    ],
+    trash: [],
+    currentJobId: 'j1',
+    log: null,
+  };
+
+  const out = executeAgentTool(state, 'list_entries', { job_id: 'j1' });
+  assert.equal(out.mutated, false);
+  out.result.entries[0].text = 'tampered';
+  assert.equal(state.records[0].text, 'original');
 });

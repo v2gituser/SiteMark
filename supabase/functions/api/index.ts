@@ -11,6 +11,17 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
+const MAX_ID_LEN = 128;
+const MAX_SHORT_TEXT = 256;
+const MAX_ENTRY_TEXT = 10_000;
+
+function validateClientId(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  const val = String(raw ?? '').trim();
+  if (!val || val.length > MAX_ID_LEN || !/^[A-Za-z0-9._:-]+$/.test(val)) {
+    return { ok: false, error: 'Invalid id format (allowed: A-Za-z0-9._:-, max 128 chars)' };
+  }
+  return { ok: true, value: val };
+}
 
 type ApiKeyAuth = {
   org_id: string;
@@ -120,10 +131,34 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== 'object') return json({ error: 'Invalid JSON body' }, 400);
 
-    const ownerId = await resolveOwnerId(admin, auth, body.assigned_to);
+    let assignedTo: string | null = null;
+    if (body.assigned_to !== undefined && body.assigned_to !== null && String(body.assigned_to).trim() !== '') {
+      const candidateAssignee = String(body.assigned_to).trim();
+      const { data: assigneeMem } = await admin
+        .from('memberships')
+        .select('user_id')
+        .eq('org_id', auth.org_id)
+        .eq('user_id', candidateAssignee)
+        .maybeSingle();
+      if (!assigneeMem?.user_id) {
+        return json({ error: 'assigned_to is not a member of this organization' }, 400);
+      }
+      assignedTo = assigneeMem.user_id;
+    }
+
+    let jobId: string;
+    if (body.id !== undefined && body.id !== null) {
+      const idCheck = validateClientId(body.id);
+      if (!idCheck.ok) return json({ error: idCheck.error }, 400);
+      jobId = idCheck.value;
+    } else {
+      jobId = `job-${crypto.randomUUID().slice(0, 12)}`;
+    }
+
+    const ownerId = await resolveOwnerId(admin, auth, assignedTo || undefined);
     if (!ownerId) return json({ error: 'Could not resolve org owner_id for job' }, 400);
 
-    const externalId = body.external_id ? String(body.external_id).trim() : null;
+    const externalId = body.external_id ? String(body.external_id).trim().slice(0, MAX_SHORT_TEXT) : null;
     if (externalId) {
       const { data: existing } = await admin
         .from('jobs')
@@ -138,20 +173,20 @@ Deno.serve(async (req) => {
 
     const now = new Date().toISOString();
     const newJob = {
-      id: body.id ? String(body.id) : `job-${crypto.randomUUID().slice(0, 12)}`,
+      id: jobId,
       owner_id: ownerId,
       org_id: auth.org_id,
-      assigned_to: body.assigned_to || null,
+      assigned_to: assignedTo,
       external_id: externalId,
       date: body.date ? String(body.date).slice(0, 10) : now.slice(0, 10),
-      customer: String(body.customer || '').trim(),
-      site: String(body.site || '').trim(),
-      job_number: String(body.job_number || '').trim(),
+      customer: String(body.customer || '').trim().slice(0, MAX_SHORT_TEXT),
+      site: String(body.site || '').trim().slice(0, MAX_SHORT_TEXT),
+      job_number: String(body.job_number || '').trim().slice(0, MAX_SHORT_TEXT),
       equipment: {
-        id: String(body.equipment_id || body.equipment?.id || '').trim(),
-        brand: String(body.brand || body.equipment?.brand || '').trim(),
-        model: String(body.model || body.equipment?.model || '').trim(),
-        serial: String(body.serial || body.equipment?.serial || '').trim(),
+        id: String(body.equipment_id || body.equipment?.id || '').trim().slice(0, MAX_SHORT_TEXT),
+        brand: String(body.brand || body.equipment?.brand || '').trim().slice(0, MAX_SHORT_TEXT),
+        model: String(body.model || body.equipment?.model || '').trim().slice(0, MAX_SHORT_TEXT),
+        serial: String(body.serial || body.equipment?.serial || '').trim().slice(0, MAX_SHORT_TEXT),
       },
       created: now,
       updated_at: now,
@@ -160,7 +195,10 @@ Deno.serve(async (req) => {
     };
 
     const { data: job, error } = await admin.from('jobs').insert(newJob).select('*').single();
-    if (error) return json({ error: error.message }, 500);
+    if (error) {
+      if (error.code === '23505') return json({ error: 'Job ID or external_id already exists' }, 409);
+      return json({ error: error.message }, 500);
+    }
     return json({ job, idempotent: false }, 201);
   }
 
@@ -172,15 +210,29 @@ Deno.serve(async (req) => {
       return json({ error: 'job_id and non-empty text are required' }, 400);
     }
 
+    if (String(body.text).length > MAX_ENTRY_TEXT) {
+      return json({ error: `Entry text exceeds maximum length (${MAX_ENTRY_TEXT} chars)` }, 400);
+    }
+
+    let recId: string;
+    if (body.id !== undefined && body.id !== null) {
+      const idCheck = validateClientId(body.id);
+      if (!idCheck.ok) return json({ error: idCheck.error }, 400);
+      recId = idCheck.value;
+    } else {
+      recId = `rec-${crypto.randomUUID().slice(0, 12)}`;
+    }
+
     const { data: parentJob } = await admin
       .from('jobs')
       .select('id, owner_id, org_id, equipment')
       .eq('id', String(body.job_id))
       .eq('org_id', auth.org_id)
+      .is('deleted_at', null)
       .maybeSingle();
     if (!parentJob) return json({ error: 'Job not found in this organization' }, 404);
 
-    const externalId = body.external_id ? String(body.external_id).trim() : null;
+    const externalId = body.external_id ? String(body.external_id).trim().slice(0, MAX_SHORT_TEXT) : null;
     if (externalId) {
       const { data: existing } = await admin
         .from('records')
@@ -194,7 +246,6 @@ Deno.serve(async (req) => {
     }
 
     const now = new Date().toISOString();
-    const recId = body.id ? String(body.id) : `rec-${crypto.randomUUID().slice(0, 12)}`;
     const newEntry = {
       id: recId,
       owner_id: parentJob.owner_id,
@@ -206,7 +257,7 @@ Deno.serve(async (req) => {
       text: String(body.text),
       tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
       gps: body.gps || null,
-      equipment_id: String(body.equipment_id || parentJob.equipment?.id || '').trim(),
+      equipment_id: String(body.equipment_id || parentJob.equipment?.id || '').trim().slice(0, MAX_SHORT_TEXT),
       ai_status: 'local',
       ai_refined_text: null,
       media: [],
@@ -216,7 +267,10 @@ Deno.serve(async (req) => {
     };
 
     const { data: entry, error } = await admin.from('records').insert(newEntry).select('*').single();
-    if (error) return json({ error: error.message }, 500);
+    if (error) {
+      if (error.code === '23505') return json({ error: 'Entry ID or external_id already exists' }, 409);
+      return json({ error: error.message }, 500);
+    }
     return json({ entry, idempotent: false }, 201);
   }
 

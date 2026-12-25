@@ -63,18 +63,21 @@ export async function listOrgMembers(orgId) {
 export async function inviteOrgMember(orgId, email, role = 'technician') {
   const sb = await requireClient();
   const { data: auth } = await sb.auth.getUser();
+  const plaintextToken = randomHex(24);
+  const tokenHash = await sha256Hex(plaintextToken);
   const { data, error } = await sb
     .from('org_invites')
     .insert({
       org_id: orgId,
       email: email.trim().toLowerCase(),
       role,
+      token_hash: tokenHash,
       invited_by: auth?.user?.id || null,
     })
-    .select('id, email, role, token, expires_at')
+    .select('id, email, role, expires_at')
     .single();
   if (error) throw error;
-  return data;
+  return { ...data, token: plaintextToken };
 }
 
 export async function acceptOrgInvite(token) {

@@ -10,7 +10,10 @@
       "parameters": {
         "httpMethod": "POST",
         "path": "sitemark-report",
-        "responseMode": "onReceived"
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": true
+        }
       }
     },
     {
@@ -20,7 +23,7 @@
       "typeVersion": 2,
       "position": [460, 300],
       "parameters": {
-        "jsCode": "const crypto = require('crypto');\nconst secret = $env.SITEMARK_WEBHOOK_SECRET || '';\nconst sigHeader = $input.first().json.headers?.['x-sitemark-signature'] || '';\nconst bodyObj = $input.first().json.body || {};\nif (secret && sigHeader) {\n  const parts = Object.fromEntries(sigHeader.split(',').map(p => p.split('=')));\n  const raw = JSON.stringify(bodyObj);\n  const expected = crypto.createHmac('sha256', secret).update(`${parts.t}.${raw}`).digest('hex');\n  if (parts.v1 !== expected) {\n    throw new Error('Invalid SiteMark webhook signature');\n  }\n}\nreturn [{ json: bodyObj }];"
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst secret = $env.SITEMARK_WEBHOOK_SECRET;\nif (!secret) {\n  throw new Error('SITEMARK_WEBHOOK_SECRET is not configured');\n}\nconst sigHeader = item.json.headers?.['x-sitemark-signature'] || '';\nif (!sigHeader) {\n  throw new Error('Missing X-SiteMark-Signature header');\n}\nconst parts = Object.fromEntries(sigHeader.split(',').map(p => p.split('=')));\nconst ts = Number(parts.t);\nif (!Number.isFinite(ts) || !parts.v1 || Math.abs(Math.floor(Date.now() / 1000) - ts) > 300) {\n  throw new Error('Invalid or expired SiteMark webhook timestamp');\n}\nlet raw;\nif (item.binary?.data?.data) {\n  raw = Buffer.from(item.binary.data.data, 'base64').toString('utf8');\n} else if (typeof item.json.rawBody === 'string') {\n  raw = item.json.rawBody;\n} else {\n  throw new Error('Raw webhook body unavailable; enable rawBody option on Webhook node');\n}\nconst expected = crypto.createHmac('sha256', secret).update(`${parts.t}.${raw}`).digest('hex');\nconst a = Buffer.from(parts.v1, 'utf8');\nconst b = Buffer.from(expected, 'utf8');\nif (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {\n  throw new Error('Invalid SiteMark webhook signature');\n}\nreturn [{ json: JSON.parse(raw) }];"
       }
     },
     {

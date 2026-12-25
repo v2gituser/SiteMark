@@ -49,7 +49,7 @@ export async function refineEntriesOnline(entries, config = {}) {
     headers.apikey = config.supabaseAnonKey;
   }
 
-  const response = await fetch(endpoint, {
+  const fetchOpts = {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -61,7 +61,12 @@ export async function refineEntriesOnline(entries, config = {}) {
         time: e.time,
       })),
     }),
-  });
+  };
+  if (config?.signal) {
+    fetchOpts.signal = config.signal;
+  }
+
+  const response = await fetch(endpoint, fetchOpts);
 
   if (!response.ok) {
     throw new Error(`AI refinement HTTP ${response.status}`);

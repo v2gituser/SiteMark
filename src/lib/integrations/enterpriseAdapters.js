@@ -55,6 +55,9 @@ export function validateWebhookUrl(rawUrl) {
   if (parsed.protocol !== 'https:') {
     return { ok: false, reason: 'Webhook URL must use https://' };
   }
+  if (parsed.port && parsed.port !== '443') {
+    return { ok: false, reason: 'Only default HTTPS port 443 is allowed' };
+  }
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return { ok: false, reason: 'Missing hostname' };
 
@@ -72,7 +75,10 @@ export function validateWebhookUrl(rawUrl) {
     host.startsWith('0:0:0:0:0:ffff:') ||
     /^fe[89ab][0-9a-f]:/.test(host) ||
     /^f[cd][0-9a-f]{2}:/.test(host) ||
-    /^ff[0-9a-f]{2}:/.test(host)
+    /^ff[0-9a-f]{2}:/.test(host) ||
+    /^64:ff9b(?::1)?:/.test(host) ||
+    /^2001:0?:/.test(host) ||
+    /^2002:/.test(host)
   ) {
     return { ok: false, reason: 'Private or loopback hostnames are blocked' };
   }

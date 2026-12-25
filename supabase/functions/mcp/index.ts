@@ -65,8 +65,8 @@ Deno.serve(async (req) => {
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
   );
 
-  const orgId = await authenticate(admin, req.headers.get('Authorization'));
-  if (!orgId) {
+  const auth = await authenticate(admin, req.headers.get('Authorization'));
+  if (!auth) {
     return json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } }, 401);
   }
 
@@ -97,7 +97,7 @@ Deno.serve(async (req) => {
       return json({ jsonrpc: '2.0', id, result: { tools: REMOTE_TOOLS } });
     case 'tools/call': {
       try {
-        const result = await executeRemoteTool(admin, orgId, params.name, params.arguments || {});
+        const result = await executeRemoteTool(admin, auth, params.name, params.arguments || {});
         return json({
           jsonrpc: '2.0',
           id,
@@ -126,14 +126,28 @@ Deno.serve(async (req) => {
   }
 });
 
+type ApiKeyAuth = {
+  org_id: string;
+  scopes: string[];
+};
+
+function hasScope(auth: ApiKeyAuth, required: string) {
+  const scopes = Array.isArray(auth.scopes) ? auth.scopes : ['reports:read'];
+  if (scopes.includes('*') || scopes.includes(required)) return true;
+  if (required === 'jobs:read' && scopes.includes('reports:read')) return true;
+  return false;
+}
+
 async function executeRemoteTool(
   admin: ReturnType<typeof createClient>,
-  orgId: string,
+  auth: ApiKeyAuth,
   name: string,
   args: Record<string, unknown>
 ) {
+  const orgId = auth.org_id;
   switch (name) {
     case 'list_jobs': {
+      if (!hasScope(auth, 'jobs:read')) throw new Error('Missing scope: jobs:read');
       const limit = Math.min(Math.max(1, Number(args.limit || 50)), 200);
       const { data, error } = await admin
         .from('jobs')
@@ -146,6 +160,7 @@ async function executeRemoteTool(
       return { jobs: data ?? [] };
     }
     case 'list_entries': {
+      if (!hasScope(auth, 'jobs:read')) throw new Error('Missing scope: jobs:read');
       const { data, error } = await admin
         .from('records')
         .select('id, source_id, job_id, time, text, tags, equipment_id, ai_refined_text')
@@ -157,6 +172,7 @@ async function executeRemoteTool(
       return { entries: data ?? [] };
     }
     case 'list_reports': {
+      if (!hasScope(auth, 'reports:read')) throw new Error('Missing scope: reports:read');
       const limit = Math.min(Math.max(1, Number(args.limit || 50)), 200);
       let q = admin
         .from('reports')
@@ -171,6 +187,7 @@ async function executeRemoteTool(
       return { reports: data ?? [] };
     }
     case 'get_report': {
+      if (!hasScope(auth, 'reports:read')) throw new Error('Missing scope: reports:read');
       const { data: report, error } = await admin
         .from('reports')
         .select('*')
@@ -190,18 +207,25 @@ async function executeRemoteTool(
   }
 }
 
-async function authenticate(admin: ReturnType<typeof createClient>, header: string | null) {
+async function authenticate(
+  admin: ReturnType<typeof createClient>,
+  header: string | null
+): Promise<ApiKeyAuth | null> {
   const key = header?.replace(/^Bearer\s+/i, '').trim();
   if (!key?.startsWith('smk_')) return null;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
   const hash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
   const { data } = await admin
     .from('api_keys')
-    .select('org_id')
+    .select('org_id, scopes')
     .eq('key_hash', hash)
     .is('revoked_at', null)
     .maybeSingle();
-  return data?.org_id ?? null;
+  if (!data?.org_id) return null;
+  return {
+    org_id: data.org_id,
+    scopes: Array.isArray(data.scopes) ? data.scopes : ['reports:read'],
+  };
 }
 
 function cors() {

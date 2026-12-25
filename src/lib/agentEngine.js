@@ -364,6 +364,15 @@ function resolveJob(state, jobId) {
  * Returns `{ state: nextState, result, mutated: boolean }`.
  */
 export function executeAgentTool(rawState, toolName, args = {}) {
+  const out = executeAgentToolInner(rawState, toolName, args);
+  return {
+    state: out.state,
+    mutated: out.mutated,
+    result: out.result === undefined ? undefined : structuredClone(out.result),
+  };
+}
+
+function executeAgentToolInner(rawState, toolName, args = {}) {
   const state = normalizeState(rawState);
   const input = args && typeof args === 'object' ? args : {};
 

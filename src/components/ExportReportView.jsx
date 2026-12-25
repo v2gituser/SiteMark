@@ -307,7 +307,7 @@ export default function ExportReportView({
   const job = log?.job || {};
   const equipTitle = equipmentLabel(job.equipment);
   const heading = [
-    'Work Log Report',
+    t('reportHeadingPrefix'),
     job.date,
     job.customer,
     job.site,

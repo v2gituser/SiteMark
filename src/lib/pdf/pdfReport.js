@@ -35,6 +35,37 @@ function decodeDataUrlBytes(dataUrl) {
   return { bytes, mime };
 }
 
+/**
+ * Strip zero-width / variation selectors and replace glyphs unencodable by the
+ * given pdf-lib font (e.g. emoji in technician notes) with '?' so PDF export
+ * never throws.
+ */
+export function sanitizeTextForPdfFont(text, font) {
+  const cleaned = String(text ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u200B-\u200D\uFE0E\uFE0F]/g, '');
+  if (!cleaned) return '';
+  try {
+    font.widthOfTextAtSize(cleaned, 10);
+    return cleaned;
+  } catch (_) {
+    let out = '';
+    for (const ch of cleaned) {
+      if (ch === '\n') {
+        out += ch;
+        continue;
+      }
+      try {
+        font.widthOfTextAtSize(ch, 10);
+        out += ch;
+      } catch (_) {
+        out += '?';
+      }
+    }
+    return out;
+  }
+}
+
 /** Minimal flowing-text + image writer with wrapping and automatic page breaks. */
 function createWriter(doc, font, rgb) {
   let page = doc.addPage(A4);
@@ -48,13 +79,18 @@ function createWriter(doc, font, rgb) {
     }
   }
 
-  // Wraps by character so it works cleanly for both CJK (no spaces) and Latin text.
+  // Wraps by code point so it works cleanly for both CJK (no spaces) and Latin text.
   function wrap(text, size, indent = 0) {
     const avail = Math.max(40, maxWidth - indent);
+    const safeText = sanitizeTextForPdfFont(text, font);
     const lines = [];
-    for (const para of String(text ?? '').split('\n')) {
+    for (const para of safeText.split('\n')) {
       if (!para) {
         lines.push('');
+        continue;
+      }
+      if (font.widthOfTextAtSize(para, size) <= avail) {
+        lines.push(para);
         continue;
       }
       let line = '';

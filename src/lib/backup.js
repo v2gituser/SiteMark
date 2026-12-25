@@ -11,10 +11,21 @@ function dedupeById(list) {
   return out;
 }
 
+function sanitizeGps(gps) {
+  if (!gps || typeof gps !== 'object') return null;
+  const lat = Number(gps.lat);
+  const lng = Number(gps.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return { ...gps, lat, lng };
+}
+
 function normalizeRecord(rec) {
   return {
     ...rec,
     time: typeof rec.time === 'string' ? rec.time : '',
+    text: typeof rec.text === 'string' ? rec.text : '',
+    tags: Array.isArray(rec.tags) ? rec.tags.map(String) : [],
+    gps: sanitizeGps(rec.gps),
   };
 }
 

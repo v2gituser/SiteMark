@@ -49,10 +49,41 @@ export default function WorkLogEditorView({
 
   const fileInputRef = useRef(null);
   const recorderRef = useRef(null);
+  const streamRef = useRef(null);
   const recognitionRef = useRef(null);
   const timerRef = useRef(null);
   const maxTimerRef = useRef(null);
   const chunksRef = useRef([]);
+  const startingVoiceRef = useRef(false);
+  const mountedRef = useRef(true);
+  const baseNoteRef = useRef('');
+  const noteRef = useRef(note);
+  noteRef.current = note;
+
+  const stopVoiceHardware = () => {
+    clearInterval(timerRef.current);
+    clearTimeout(maxTimerRef.current);
+    try {
+      recognitionRef.current?.stop();
+    } catch (_) {
+      // ignore if already stopped
+    }
+    recognitionRef.current = null;
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      try {
+        recorderRef.current.onstop = null;
+        recorderRef.current.stop();
+      } catch (_) {
+        // ignore
+      }
+    }
+    recorderRef.current = null;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    startingVoiceRef.current = false;
+  };
 
   useEffect(() => {
     if (isEditing || !gpsEnabled || !navigator.geolocation) return;
@@ -80,10 +111,10 @@ export default function WorkLogEditorView({
   }, [photoPreviewURL]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      clearInterval(timerRef.current);
-      clearTimeout(maxTimerRef.current);
-      recognitionRef.current?.stop();
+      mountedRef.current = false;
+      stopVoiceHardware();
     };
   }, []);
 
@@ -109,10 +140,14 @@ export default function WorkLogEditorView({
         message: t('confirmDiscardChanges'),
         confirmLabel: t('closeBtn'),
         danger: true,
-        onConfirm: onCancel,
+        onConfirm: () => {
+          stopVoiceHardware();
+          onCancel();
+        },
       });
       return;
     }
+    stopVoiceHardware();
     onCancel();
   };
 
@@ -152,19 +187,33 @@ export default function WorkLogEditorView({
   const toggleVoice = () => {
     if (recorderRef.current?.state === 'recording') {
       recorderRef.current.stop();
-      recognitionRef.current?.stop();
+      try {
+        recognitionRef.current?.stop();
+      } catch (_) {
+        // ignore
+      }
       clearTimeout(maxTimerRef.current);
       setIsRecording(false);
       return;
     }
+    if (startingVoiceRef.current) return;
     if (!navigator.mediaDevices?.getUserMedia) {
       setRecState(t('recordingUnavailable'));
       return;
     }
 
+    startingVoiceRef.current = true;
+    baseNoteRef.current = noteRef.current || '';
+
     navigator.mediaDevices
       .getUserMedia({ audio: true })
       .then((stream) => {
+        startingVoiceRef.current = false;
+        if (!mountedRef.current) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        streamRef.current = stream;
         chunksRef.current = [];
         const recorder = new MediaRecorder(stream);
         recorderRef.current = recorder;
@@ -173,10 +222,19 @@ export default function WorkLogEditorView({
         recorder.onstop = async () => {
           clearInterval(timerRef.current);
           clearTimeout(maxTimerRef.current);
-          const blob = new Blob(chunksRef.current, { type: recorder.mimeType });
-          const dataUrl = await readFileAsDataURL(blob);
-          setAudioData(dataUrl);
           stream.getTracks().forEach((track) => track.stop());
+          if (streamRef.current === stream) streamRef.current = null;
+          if (!mountedRef.current) return;
+          const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+          const blob = new Blob(chunksRef.current, { type: recorder.mimeType });
+          if (blob.size > MAX_AUDIO_BYTES) {
+            setIsRecording(false);
+            setRecState(t('maxLimitReached'));
+            return;
+          }
+          const dataUrl = await readFileAsDataURL(blob);
+          if (!mountedRef.current) return;
+          setAudioData(dataUrl);
           setIsRecording(false);
           setRecState(t('audioReady'));
         };
@@ -192,7 +250,11 @@ export default function WorkLogEditorView({
         maxTimerRef.current = setTimeout(() => {
           if (recorderRef.current?.state === 'recording') {
             recorderRef.current.stop();
-            recognitionRef.current?.stop();
+            try {
+              recognitionRef.current?.stop();
+            } catch (_) {
+              // ignore
+            }
             setRecState(t('maxLimitReached'));
           }
         }, 300000);
@@ -206,11 +268,19 @@ export default function WorkLogEditorView({
           recognition.interimResults = true;
           recognition.continuous = true;
           recognition.onresult = (e) => {
-            let text = '';
+            let spoken = '';
             for (let i = 0; i < e.results.length; i++) {
-              text += e.results[i][0].transcript;
+              spoken += e.results[i][0].transcript;
             }
-            setNote(text);
+            const base = baseNoteRef.current;
+            if (!base) {
+              setNote(spoken);
+            } else if (!spoken) {
+              setNote(base);
+            } else {
+              const sep = /\s$/.test(base) ? '' : '\n';
+              setNote(`${base}${sep}${spoken}`);
+            }
           };
           try {
             recognition.start();
@@ -223,7 +293,8 @@ export default function WorkLogEditorView({
         navigator.vibrate?.(40);
       })
       .catch(() => {
-        setRecState(t('micUnavailable'));
+        startingVoiceRef.current = false;
+        if (mountedRef.current) setRecState(t('micUnavailable'));
       });
   };
 

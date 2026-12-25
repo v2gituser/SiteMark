@@ -35,9 +35,13 @@ export function buildWatermarkText({
   const t = createTranslator(lang);
   const wm = sanitizeWatermark(settings);
   const custom = (record?.watermark_text ?? wm.customText ?? '').trim();
+  const lat = Number(record?.gps?.lat);
+  const lng = Number(record?.gps?.lng);
+  const hasValidGps =
+    record?.gps != null && Number.isFinite(lat) && Number.isFinite(lng);
   const gpsText =
-    !wm.hideGPS && record?.gps
-      ? `${record.gps.lat.toFixed(5)}, ${record.gps.lng.toFixed(5)}`
+    !wm.hideGPS && hasValidGps
+      ? `${lat.toFixed(5)}, ${lng.toFixed(5)}`
       : t('gpsOff');
   const equip =
     equipmentLabel(record?.equipment) ||
