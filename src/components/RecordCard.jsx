@@ -68,7 +68,7 @@ export default function WorkLogEntryCard({
       {record.tags?.length > 0 && (
         <div className="entry-tags">
           {record.tags.map((tag) => (
-            <span key={tag} className="tag tag-compact">
+            <span key={tag} className="tag tag-compact" data-tag={tag}>
               {tagLabel(tag, lang)}
             </span>
           ))}

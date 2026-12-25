@@ -7,6 +7,7 @@ import {
   sanitizeWatermark,
 } from '../lib/watermark.js';
 import { createTranslator, TAG_KEYS, tagLabel } from '../lib/i18n.js';
+import { isNativePlatform, saveNativeFile } from '../lib/native/platform.js';
 
 export default function WorkLogEditorView({
   initialRecord = null,
@@ -288,9 +289,16 @@ export default function WorkLogEditorView({
         photoWatermarkEnabled ? liveWatermarkText : '',
         wmSettings
       );
+      const filename = `sitemark-photo-${Date.now()}.jpg`;
+      if (isNativePlatform()) {
+        const res = await fetch(url);
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        await saveNativeFile({ filename, bytes, title: filename });
+        return;
+      }
       const a = document.createElement('a');
       a.href = url;
-      a.download = `sitemark-photo-${Date.now()}.jpg`;
+      a.download = filename;
       a.click();
     } catch (e) {
       setLocalError(e.message);

@@ -244,6 +244,11 @@ export function workLogToCsv({
 }
 
 export function downloadCsv(csv, filename = 'sitemark-worklog.csv') {
+  if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.()) {
+    return import('./native/platform.js').then(({ saveNativeFile }) =>
+      saveNativeFile({ filename, text: csv, title: filename })
+    );
+  }
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -254,6 +259,10 @@ export function downloadCsv(csv, filename = 'sitemark-worklog.csv') {
 }
 
 export async function shareCsvFile(csv, filename = 'sitemark-worklog.csv', title = 'SiteMark CSV') {
+  if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.()) {
+    const { shareNativeFile } = await import('./native/platform.js');
+    return shareNativeFile({ filename, text: csv, title });
+  }
   const file = new File([csv], filename, { type: 'text/csv;charset=utf-8' });
   if (
     typeof navigator !== 'undefined' &&
@@ -267,6 +276,6 @@ export async function shareCsvFile(csv, filename = 'sitemark-worklog.csv', title
       if (err?.name === 'AbortError') return { method: 'cancelled' };
     }
   }
-  downloadCsv(csv, filename);
+  await downloadCsv(csv, filename);
   return { method: 'downloaded' };
 }

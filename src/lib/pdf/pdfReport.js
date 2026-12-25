@@ -402,7 +402,11 @@ export async function sha256Hex(bytes) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function downloadPdf(bytes, filename = 'work-log.pdf') {
+export async function downloadPdf(bytes, filename = 'work-log.pdf') {
+  if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.()) {
+    const { saveNativeFile } = await import('../native/platform.js');
+    return saveNativeFile({ filename, bytes, title: filename });
+  }
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
   const a = document.createElement('a');
   a.href = url;
@@ -413,10 +417,14 @@ export function downloadPdf(bytes, filename = 'work-log.pdf') {
 
 /** Native share sheet with the file attached (mobile), falls back to download. */
 export async function sharePdf(bytes, filename = 'work-log.pdf') {
+  if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.()) {
+    const { shareNativeFile } = await import('../native/platform.js');
+    return shareNativeFile({ filename, bytes, title: filename });
+  }
   const file = new File([bytes], filename, { type: 'application/pdf' });
   if (navigator.canShare?.({ files: [file] })) {
     await navigator.share({ files: [file] });
   } else {
-    downloadPdf(bytes, filename);
+    await downloadPdf(bytes, filename);
   }
 }

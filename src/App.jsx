@@ -16,6 +16,7 @@ import { AGENT_TOOLS, executeAgentTool } from './lib/agentEngine.js';
 import { isAIRefinerConfigured, refineEntriesOnline } from './lib/aiRefiner.js';
 import { buildWorkLogPdf, sha256Hex } from './lib/pdf/pdfReport.js';
 import { createTranslator, getInitialLang, saveLang } from './lib/i18n.js';
+import { isNativePlatform, saveNativeFile } from './lib/native/platform.js';
 import JobsView from './components/JobsView.jsx';
 import WorkLogView from './components/WorkLogView.jsx';
 import ExportReportView from './components/ExportReportView.jsx';
@@ -32,8 +33,33 @@ const SUPABASE_URL_ENV = import.meta.env.VITE_SUPABASE_URL || '';
 const SUPABASE_ANON_ENV = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 
 const CONTRAST_KEY = 'sitemark-contrast';
+const THEME_KEY = 'sitemark-theme';
+const VALID_THEMES = ['ocean', 'graphite', 'emerald', 'amber', 'midnight'];
+const PROFILES_KEY = 'sitemark-profiles';
+const ACTIVE_PROFILE_KEY = 'sitemark-active-profile';
 const OWNER_KEY = 'sitemark-owner';
 const ORG_KEY = 'sitemark-org';
+
+function loadProfiles(fallbackOwner = '') {
+  try {
+    const raw = window.localStorage.getItem(PROFILES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch (_) {
+    // ignore corrupt localStorage
+  }
+  return [
+    {
+      id: 'default-personal',
+      name: 'Personal',
+      type: 'personal',
+      org: '',
+      owner: fallbackOwner || '',
+    },
+  ];
+}
 
 function loadPref(key, fallback) {
   try {
@@ -64,8 +90,12 @@ function createEmptyJob() {
   };
 }
 
-function downloadJson(data, filename) {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+async function downloadJson(data, filename) {
+  const text = JSON.stringify(data, null, 2);
+  if (isNativePlatform()) {
+    return saveNativeFile({ filename, text, title: filename });
+  }
+  const blob = new Blob([text], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -81,7 +111,16 @@ export default function App() {
   const [highContrast, setHighContrast] = useState(
     () => loadPref(CONTRAST_KEY, 'normal') === 'high'
   );
+  const [theme, setTheme] = useState(() => {
+    const saved = loadPref(THEME_KEY, 'ocean');
+    return VALID_THEMES.includes(saved) ? saved : 'ocean';
+  });
   const [defaultOwner, setDefaultOwner] = useState(() => loadPref(OWNER_KEY, ''));
+  const [profiles, setProfiles] = useState(() => loadProfiles(loadPref(OWNER_KEY, '')));
+  const [activeProfileId, setActiveProfileId] = useState(() => {
+    const saved = loadPref(ACTIVE_PROFILE_KEY, '');
+    return saved || 'default-personal';
+  });
   const [activeOrgId, setActiveOrgId] = useState(() => loadPref(ORG_KEY, '') || null);
 
   const [state, setState] = useState(emptyState);
@@ -143,9 +182,62 @@ export default function App() {
     savePref(CONTRAST_KEY, enabled ? 'high' : 'normal');
   };
 
+  const handleSelectTheme = (next) => {
+    if (!VALID_THEMES.includes(next)) return;
+    setTheme(next);
+    savePref(THEME_KEY, next);
+  };
+
   const handleChangeDefaultOwner = (value) => {
     setDefaultOwner(value);
     savePref(OWNER_KEY, value);
+    setProfiles((prev) => {
+      const next = prev.map((p) => (p.id === activeProfileId ? { ...p, owner: value } : p));
+      savePref(PROFILES_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const handleSelectProfile = (id) => {
+    const found = profiles.find((p) => p.id === id);
+    if (!found) return;
+    setActiveProfileId(id);
+    savePref(ACTIVE_PROFILE_KEY, id);
+    setDefaultOwner(found.owner || '');
+    savePref(OWNER_KEY, found.owner || '');
+  };
+
+  const handleAddProfile = ({ name, type, org, owner }) => {
+    const trimmed = String(name || '').trim();
+    if (!trimmed) return;
+    const created = {
+      id: makeId(),
+      name: trimmed,
+      type: type === 'company' || type === 'job' ? type : 'personal',
+      org: String(org || '').trim(),
+      owner: String(owner || '').trim(),
+    };
+    const next = [...profiles, created];
+    setProfiles(next);
+    savePref(PROFILES_KEY, JSON.stringify(next));
+    setActiveProfileId(created.id);
+    savePref(ACTIVE_PROFILE_KEY, created.id);
+    setDefaultOwner(created.owner);
+    savePref(OWNER_KEY, created.owner);
+  };
+
+  const handleDeleteProfile = (id) => {
+    if (profiles.length <= 1) return;
+    const next = profiles.filter((p) => p.id !== id);
+    setProfiles(next);
+    savePref(PROFILES_KEY, JSON.stringify(next));
+    if (activeProfileId === id) {
+      const fallback = next[0];
+      setActiveProfileId(fallback.id);
+      savePref(ACTIVE_PROFILE_KEY, fallback.id);
+      setDefaultOwner(fallback.owner || '');
+      savePref(OWNER_KEY, fallback.owner || '');
+    }
   };
 
   const handleSelectOrg = (orgId) => {
@@ -162,6 +254,61 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.contrast = highContrast ? 'high' : 'normal';
   }, [highContrast]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    // Sync Capacitor status bar icons when switching between light and dark themes
+    if (isNativePlatform() && window.Capacitor?.Plugins?.SystemBars?.setStyle) {
+      window.Capacitor.Plugins.SystemBars.setStyle({
+        style: theme === 'midnight' ? 'DARK' : 'LIGHT',
+      }).catch(() => {});
+    }
+  }, [theme]);
+
+  // Android hardware / gesture Back button: dismiss top-most overlay or return to Jobs before exiting.
+  const backInterceptorRef = useRef(null);
+  const registerBackHandler = useCallback((fn) => {
+    backInterceptorRef.current = fn;
+    return () => {
+      if (backInterceptorRef.current === fn) backInterceptorRef.current = null;
+    };
+  }, []);
+
+  const navStateRef = useRef({});
+  navStateRef.current = { confirmDialog, editingPart, editingRecord, drawerOpen, view };
+  useEffect(() => {
+    if (!isNativePlatform()) return undefined;
+    let handle = null;
+    let active = true;
+    import('@capacitor/app').then(({ App: CapApp }) => {
+      if (!active) return;
+      CapApp.addListener('backButton', () => {
+        const cur = navStateRef.current;
+        if (cur.confirmDialog) {
+          setConfirmDialog(null);
+        } else if (cur.editingPart) {
+          setEditingPart(null);
+        } else if (cur.editingRecord) {
+          setEditingRecord(null);
+        } else if (cur.drawerOpen) {
+          setDrawerOpen(false);
+        } else if (backInterceptorRef.current?.()) {
+          return;
+        } else if (cur.view !== 'jobs') {
+          setView('jobs');
+        } else {
+          CapApp.exitApp();
+        }
+      }).then((listener) => {
+        if (active) handle = listener;
+        else listener.remove();
+      });
+    });
+    return () => {
+      active = false;
+      handle?.remove();
+    };
+  }, []);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -1126,6 +1273,7 @@ export default function App() {
             onJumpToSource={handleJumpToSource}
             onDownloadReport={handleDownloadReport}
             onShare={handleShare}
+            onRegisterBackHandler={registerBackHandler}
             onChangeWatermark={handleChangeWatermark}
           />
         )}
@@ -1145,11 +1293,18 @@ export default function App() {
           <SettingsView
             lang={lang}
             highContrast={highContrast}
+            theme={theme}
             defaultOwner={defaultOwner}
+            profiles={profiles}
+            activeProfileId={activeProfileId}
             recordsCount={state.records.length}
             onChangeLang={handleSelectLang}
             onToggleHighContrast={handleToggleHighContrast}
+            onSelectTheme={handleSelectTheme}
             onChangeDefaultOwner={handleChangeDefaultOwner}
+            onSelectProfile={handleSelectProfile}
+            onAddProfile={handleAddProfile}
+            onDeleteProfile={handleDeleteProfile}
             onDownloadBackup={handleDownloadBackup}
             onRestoreBackup={handleRestoreBackup}
             onClearData={handleClearData}

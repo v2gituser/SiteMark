@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="128"
+    android:viewportHeight="128">
+    <!-- Scaled cleanly inside the 66dp Android adaptive icon safe zone -->
+    <group
+        android:pivotX="64"
+        android:pivotY="64"
+        android:scaleX="0.72"
+        android:scaleY="0.72">
+
+        <!-- Precision clipboard log card -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M42,25 H86 A14,14 0 0,1 100,39 V89 A14,14 0 0,1 86,103 H42 A14,14 0 0,1 28,89 V39 A14,14 0 0,1 42,25 Z" />
+
+        <!-- Top steel clasp -->
+        <path
+            android:fillColor="#FFE0F2FE"
+            android:pathData="M54,16 H74 A8,8 0 0,1 82,24 V24 A8,8 0 0,1 74,32 H54 A8,8 0 0,1 46,24 V24 A8,8 0 0,1 54,16 Z"
+            android:strokeWidth="3"
+            android:strokeColor="#FF004C73" />
+        <path
+            android:fillColor="#FF004C73"
+            android:pathData="M64,21.4 A2.6,2.6 0 1,1 63.99,21.4 Z" />
+
+        <!-- Field log lines -->
+        <path
+            android:fillColor="#FF005883"
+            android:pathData="M45.75,47 H82.25 A3.75,3.75 0 0,1 86,50.75 V50.75 A3.75,3.75 0 0,1 82.25,54.5 H45.75 A3.75,3.75 0 0,1 42,50.75 V50.75 A3.75,3.75 0 0,1 45.75,47 Z" />
+        <path
+            android:fillAlpha="0.58"
+            android:fillColor="#FF64748B"
+            android:pathData="M45.75,62.5 H74.25 A3.75,3.75 0 0,1 78,66.25 V66.25 A3.75,3.75 0 0,1 74.25,70 H45.75 A3.75,3.75 0 0,1 42,66.25 V66.25 A3.75,3.75 0 0,1 45.75,62.5 Z" />
+        <path
+            android:fillAlpha="0.5"
+            android:fillColor="#FF94A3B8"
+            android:pathData="M45.75,78 H62.25 A3.75,3.75 0 0,1 66,81.75 V81.75 A3.75,3.75 0 0,1 62.25,85.5 H45.75 A3.75,3.75 0 0,1 42,81.75 V81.75 A3.75,3.75 0 0,1 45.75,78 Z" />
+
+        <!-- Outer ring separating badge from card -->
+        <path
+            android:fillColor="#FF005883"
+            android:pathData="M89,70 A19,19 0 1,1 88.99,70 Z" />
+
+        <!-- Verified cyan badge -->
+        <path android:pathData="M89,73 A16,16 0 1,1 88.99,73 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="105"
+                    android:endY="105"
+                    android:startX="73"
+                    android:startY="73"
+                    android:type="linear">
+                    <item
+                        android:color="#FF38BDF8"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#FF0284C7"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Checkmark -->
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M81.5,89.2 L86.6,94.3 L96.8,83.7"
+            android:strokeWidth="4.4"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

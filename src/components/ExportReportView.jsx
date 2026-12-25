@@ -21,8 +21,12 @@ import {
   shareViaNativeSheet,
 } from '../lib/share.js';
 import { createTranslator } from '../lib/i18n.js';
+import { isNativePlatform, saveNativeFile } from '../lib/native/platform.js';
 
-function downloadText(content, filename, mimeType) {
+async function downloadText(content, filename, mimeType) {
+  if (isNativePlatform()) {
+    return saveNativeFile({ filename, text: content, title: filename });
+  }
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -49,6 +53,7 @@ export default function ExportReportView({
   onDownloadReport,
   onShare,
   onChangeWatermark,
+  onRegisterBackHandler,
 }) {
   const t = createTranslator(lang);
   const [editingIndex, setEditingIndex] = useState(null);
@@ -78,6 +83,14 @@ export default function ExportReportView({
       dialog.close();
     }
   }, [exportSheetOpen]);
+
+  useEffect(() => {
+    if (!exportSheetOpen || !onRegisterBackHandler) return undefined;
+    return onRegisterBackHandler(() => {
+      setExportSheetOpen(false);
+      return true;
+    });
+  }, [exportSheetOpen, onRegisterBackHandler]);
 
   const jobRecords = records.filter((r) => r.job_id === currentJob?.id);
   const hasRecords = jobRecords.length > 0;
@@ -280,7 +293,7 @@ export default function ExportReportView({
       if (mode === 'share') {
         await sharePdf(bytes, filename);
       } else {
-        downloadPdf(bytes, filename);
+        await downloadPdf(bytes, filename);
       }
       setExportNotice(t('pdfGeneratedMsg'));
       setExportSheetOpen(false);
@@ -498,7 +511,7 @@ export default function ExportReportView({
                     <div key={`${key}-${idx}`} className="line">
                       {item.text}
                       {item.due ? ` · ${item.due}` : ''}{' '}
-                      <span className="tag tag-compact">
+                      <span className="tag tag-compact" data-severity={item.severity || ''}>
                         {severityLabel(item.severity, lang)}
                       </span>{' '}
                       {sourceChip(item.source_ids)}
@@ -986,7 +999,12 @@ export default function ExportReportView({
             disabled={!ready}
             onClick={() => {
               setExportSheetOpen(false);
-              if (ready) window.print();
+              if (!ready) return;
+              if (isNativePlatform()) {
+                handlePdfExport('share');
+              } else {
+                window.print();
+              }
             }}
           >
             <span className="export-action-icon" aria-hidden="true">

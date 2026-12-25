@@ -11,6 +11,7 @@
 
 import { equipmentLabel } from './format.js';
 import { workLogToMarkdown } from './markdown.js';
+import { isNativePlatform, shareNativeFile, shareNativeText } from './native/platform.js';
 
 export function buildShareTitle(job, lang = 'en') {
   const parts = [
@@ -53,6 +54,10 @@ export async function shareViaNativeSheet({ job, records, log, lang = 'en', targ
   const title = buildShareTitle(job, lang);
   const text = workLogToMarkdown({ job, records, log, target, lang });
 
+  if (isNativePlatform()) {
+    return shareNativeText({ title, text });
+  }
+
   if (canNativeShareText()) {
     try {
       await navigator.share({ title, text });
@@ -75,6 +80,11 @@ export async function shareMarkdownFile({ job, records, log, lang = 'en', target
   const md = workLogToMarkdown({ job, records, log, target, lang });
   const slug = (job?.date || 'work-log').replace(/[^\w-]+/g, '-');
   const filename = `sitemark-${slug}-${target}.md`;
+
+  if (isNativePlatform()) {
+    return shareNativeFile({ filename, text: md, title });
+  }
+
   const file = new File([md], filename, { type: 'text/markdown;charset=utf-8' });
 
   if (canNativeShareFiles(file)) {

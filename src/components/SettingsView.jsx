@@ -27,11 +27,18 @@ import { SUPPORTED_WEBHOOK_EVENTS } from '../lib/integrations/enterpriseAdapters
 export default function SettingsView({
   lang = 'en',
   highContrast = false,
+  theme = 'ocean',
   defaultOwner = '',
+  profiles = [],
+  activeProfileId = '',
   recordsCount = 0,
   onChangeLang,
   onToggleHighContrast,
+  onSelectTheme,
   onChangeDefaultOwner,
+  onSelectProfile,
+  onAddProfile,
+  onDeleteProfile,
   onDownloadBackup,
   onRestoreBackup,
   onClearData,
@@ -49,6 +56,11 @@ export default function SettingsView({
   const [pendingBackup, setPendingBackup] = useState(null);
   const [restoreMsg, setRestoreMsg] = useState('');
   const [restoreError, setRestoreError] = useState('');
+  const [addingProfile, setAddingProfile] = useState(false);
+  const [newProfileName, setNewProfileName] = useState('');
+  const [newProfileType, setNewProfileType] = useState('company');
+  const [newProfileOrg, setNewProfileOrg] = useState('');
+  const [newProfileOwner, setNewProfileOwner] = useState('');
   const [confirmClearChecked, setConfirmClearChecked] = useState(false);
   const [authEmail, setAuthEmail] = useState('');
   const [otpCode, setOtpCode] = useState('');
@@ -168,41 +180,81 @@ export default function SettingsView({
     executeRestore(mode);
   };
 
+  const themeOptions = [
+    { id: 'ocean', label: t('themeOcean'), color: '#005883' },
+    { id: 'graphite', label: t('themeGraphite'), color: '#1e293b' },
+    { id: 'emerald', label: t('themeEmerald'), color: '#0f766e' },
+    { id: 'amber', label: t('themeAmber'), color: '#b45309' },
+    { id: 'midnight', label: t('themeMidnight'), color: '#0b1120' },
+  ];
+  const currentThemeColor = themeOptions.find((o) => o.id === theme)?.color || '#005883';
+  const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0];
+  const profileTypeLabel = (type) => {
+    if (type === 'company') return t('profileTypeCompany');
+    if (type === 'job') return t('profileTypeJob');
+    return t('profileTypePersonal');
+  };
+
+  const submitNewProfile = () => {
+    const trimmed = newProfileName.trim();
+    if (!trimmed) return;
+    onAddProfile?.({
+      name: trimmed,
+      type: newProfileType,
+      org: newProfileOrg.trim(),
+      owner: newProfileOwner.trim(),
+    });
+    setNewProfileName('');
+    setNewProfileOrg('');
+    setNewProfileOwner('');
+    setAddingProfile(false);
+  };
+
   return (
     <>
       <section className="card">
         <h2>{t('settingsTitle')}</h2>
-        <h3>{t('languageLabel')}</h3>
-        <p className="muted-line">{t('languageHint')}</p>
 
-        <div className="radio-group" role="radiogroup" aria-label={t('languageLabel')}>
-          {options.map(([code, nativeLabel]) => {
-            const selected = lang === code;
-            return (
-              <label
-                key={code}
-                className={`radio-item${selected ? ' selected' : ''}`}
-              >
-                <input
-                  type="radio"
-                  name="sitemark-lang"
-                  value={code}
-                  checked={selected}
-                  onChange={() => onChangeLang(code)}
-                />
-                <span>{nativeLabel}</span>
-              </label>
-            );
-          })}
-        </div>
-      </section>
+        <label className="field-label">
+          {t('languageLabel')}
+          <select
+            className="settings-select"
+            value={lang}
+            onChange={(e) => onChangeLang(e.target.value)}
+          >
+            {options.map(([code, nativeLabel]) => (
+              <option key={code} value={code}>
+                {nativeLabel}
+              </option>
+            ))}
+          </select>
+        </label>
 
-      <section className="card">
-        <h3>{t('displaySection')}</h3>
+        <label className="field-label" style={{ marginTop: 12 }}>
+          {t('themeLabel')}
+          <div className="theme-select-wrap">
+            <span
+              className="theme-dot-inline"
+              style={{ background: currentThemeColor }}
+              aria-hidden="true"
+            />
+            <select
+              className="settings-select"
+              value={theme}
+              onChange={(e) => onSelectTheme?.(e.target.value)}
+            >
+              {themeOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </label>
 
         <label
           className="field-label"
-          style={{ display: 'flex', alignItems: 'center', gap: 12 }}
+          style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 14 }}
         >
           <input
             type="checkbox"
@@ -213,7 +265,7 @@ export default function SettingsView({
         </label>
         <p className="muted-line">{t('highContrastHint')}</p>
 
-        <label className="field-label" style={{ marginTop: 14 }}>
+        <label className="field-label" style={{ marginTop: 12 }}>
           {t('defaultOwnerLabel')}
           <input
             autoComplete="name"
@@ -223,6 +275,116 @@ export default function SettingsView({
           />
         </label>
         <p className="muted-line">{t('defaultOwnerHint')}</p>
+      </section>
+
+      <section className="card">
+        <h3>{t('profilesTitle')}</h3>
+        <p className="muted-line">{t('profilesHint')}</p>
+
+        <label className="field-label" style={{ marginTop: 8 }}>
+          {t('activeProfileLabel')}
+          <select
+            className="settings-select"
+            value={activeProfile?.id || ''}
+            onChange={(e) => onSelectProfile?.(e.target.value)}
+          >
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({profileTypeLabel(p.type)})
+              </option>
+            ))}
+          </select>
+        </label>
+
+        {activeProfile?.org && (
+          <p className="muted-line" style={{ marginTop: 6 }}>
+            {activeProfile.org}
+          </p>
+        )}
+
+        {!addingProfile ? (
+          <div className="row" style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => setAddingProfile(true)}
+            >
+              + {t('addProfileBtn')}
+            </button>
+            <button
+              type="button"
+              className="danger"
+              disabled={profiles.length <= 1}
+              onClick={() => {
+                if (!activeProfile) return;
+                onRequestConfirm?.({
+                  title: t('deleteProfileBtn'),
+                  message: t('confirmDeleteProfile'),
+                  confirmLabel: t('deleteProfileBtn'),
+                  danger: true,
+                  onConfirm: () => onDeleteProfile?.(activeProfile.id),
+                });
+              }}
+            >
+              {t('deleteProfileBtn')}
+            </button>
+          </div>
+        ) : (
+          <div className="profile-add-box">
+            <label className="field-label">
+              {t('profileNameLabel')}
+              <input
+                placeholder={t('profileNamePlaceholder')}
+                value={newProfileName}
+                onChange={(e) => setNewProfileName(e.target.value)}
+              />
+            </label>
+            <label className="field-label" style={{ marginTop: 10 }}>
+              {t('profileTypeLabel')}
+              <select
+                className="settings-select"
+                value={newProfileType}
+                onChange={(e) => setNewProfileType(e.target.value)}
+              >
+                <option value="personal">{t('profileTypePersonal')}</option>
+                <option value="company">{t('profileTypeCompany')}</option>
+                <option value="job">{t('profileTypeJob')}</option>
+              </select>
+            </label>
+            <label className="field-label" style={{ marginTop: 10 }}>
+              {t('profileOrgLabel')}
+              <input
+                placeholder={t('profileOrgPlaceholder')}
+                value={newProfileOrg}
+                onChange={(e) => setNewProfileOrg(e.target.value)}
+              />
+            </label>
+            <label className="field-label" style={{ marginTop: 10 }}>
+              {t('defaultOwnerLabel')}
+              <input
+                placeholder={t('ownerPlaceholder')}
+                value={newProfileOwner}
+                onChange={(e) => setNewProfileOwner(e.target.value)}
+              />
+            </label>
+            <div className="row" style={{ marginTop: 12 }}>
+              <button
+                type="button"
+                disabled={!newProfileName.trim()}
+                onClick={submitNewProfile}
+              >
+                {t('saveBtn')}
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setAddingProfile(false)}
+              >
+                {t('cancelBtn')}
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {cloudConfigured && (

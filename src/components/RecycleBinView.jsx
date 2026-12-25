@@ -64,7 +64,7 @@ export default function RecycleBinView({
               {rec.tags?.length > 0 && (
                 <div className="entry-tags">
                   {rec.tags.map((tag) => (
-                    <span key={tag} className="tag tag-compact">
+                    <span key={tag} className="tag tag-compact" data-tag={tag}>
                       {tagLabel(tag, lang)}
                     </span>
                   ))}
