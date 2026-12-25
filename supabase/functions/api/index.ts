@@ -80,8 +80,13 @@ Deno.serve(async (req) => {
 
     if (sub === 'pdf') {
       if (!report.pdf_path) return json({ error: 'No PDF for this report' }, 404);
-      const { data } = await admin.storage.from('reports').createSignedUrl(report.pdf_path, 300);
-      return Response.redirect(data!.signedUrl, 302);
+      const { data, error: signErr } = await admin.storage
+        .from('reports')
+        .createSignedUrl(report.pdf_path, 300);
+      if (signErr || !data?.signedUrl) {
+        return json({ error: 'PDF file unavailable' }, 404);
+      }
+      return Response.redirect(data.signedUrl, 302);
     }
     return json({ report });
   }

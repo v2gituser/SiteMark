@@ -18,11 +18,28 @@ function cleanSegment(val: unknown, fallback: string) {
   return s || fallback;
 }
 
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i];
+  return diff === 0;
+}
+
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
 
   const expectedSecret = Deno.env.get('WEBHOOK_DISPATCH_SECRET');
-  if (expectedSecret && req.headers.get('X-Webhook-Secret') !== expectedSecret) {
+  if (!expectedSecret) {
+    return new Response(
+      JSON.stringify({ error: 'Server misconfigured: WEBHOOK_DISPATCH_SECRET is not set' }),
+      { status: 500, headers: { 'Content-Type': 'application/json' } }
+    );
+  }
+  const providedSecret = req.headers.get('X-Webhook-Secret') ?? '';
+  if (!timingSafeEqualStr(providedSecret, expectedSecret)) {
     return new Response('Unauthorized', { status: 401 });
   }
 

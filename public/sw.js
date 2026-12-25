@@ -13,7 +13,12 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((key) => key.startsWith('sitemark-') && key !== CACHE_NAME)
+          .filter(
+            (key) =>
+              key.startsWith('sitemark-') &&
+              key !== CACHE_NAME &&
+              !key.startsWith('sitemark-fonts-')
+          )
           .map((key) => caches.delete(key))
       )
     )

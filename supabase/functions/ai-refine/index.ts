@@ -10,6 +10,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const MAX_ENTRIES = 50;
+const MAX_TEXT_CHARS = 4000;
 const DAILY_ENTRY_LIMIT = 500;
 
 const SYSTEM_PROMPT = `You are a field-service work-log organizer for SiteMark.
@@ -78,7 +79,7 @@ Deno.serve(async (req) => {
             entries: entries.map((e: Record<string, unknown>) => ({
               id: e.id,
               source_id: e.source_id,
-              text: e.text,
+              text: typeof e.text === 'string' ? e.text.slice(0, MAX_TEXT_CHARS) : '',
               tags: e.tags,
             })),
           }),
@@ -95,10 +96,12 @@ Deno.serve(async (req) => {
   const llmData = await llmRes.json();
   const content = llmData?.choices?.[0]?.message?.content || '{}';
   let parsed: { refined?: Array<{ id?: unknown; text?: unknown }> } = {};
+  let parsedOk = true;
   try {
     parsed = JSON.parse(content);
   } catch (_) {
     parsed = {};
+    parsedOk = false;
   }
 
   const validIds = new Set(entries.map((e: Record<string, unknown>) => String(e.id)));
@@ -112,10 +115,12 @@ Deno.serve(async (req) => {
     )
     .map((item) => ({ id: String(item.id), text: String(item.text).trim() }));
 
-  await admin.from('ai_refine_usage').insert({
-    user_id: auth.user.id,
-    entry_count: entries.length,
-  });
+  if (parsedOk) {
+    await admin.from('ai_refine_usage').insert({
+      user_id: auth.user.id,
+      entry_count: entries.length,
+    });
+  }
 
   return json({ refined });
 });

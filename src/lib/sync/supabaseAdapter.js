@@ -35,9 +35,8 @@ export function createSupabaseAdapter() {
       const rpcName = entity === 'jobs' ? 'sync_upsert_jobs' : 'sync_upsert_records';
       const { error } = await sb.rpc(rpcName, { p_rows: cleaned });
       if (error) {
-        // Fallback to standard upsert if RPC migration not yet applied
-        const fallback = await sb.from(entity).upsert(cleaned, { onConflict: 'id' });
-        if (fallback.error) throw fallback.error;
+        // Never fall back to unconditional upsert — it would silently defeat LWW conflict resolution.
+        throw error;
       }
     },
 

@@ -64,6 +64,48 @@ function buildSampleReport(orgId: string) {
   };
 }
 
+async function verifyPublicDns(rawUrl: string): Promise<{ ok: boolean; reason?: string }> {
+  let host: string;
+  try {
+    host = new URL(rawUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  } catch (_) {
+    return { ok: false, reason: 'Invalid URL' };
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) {
+    return { ok: true };
+  }
+  const resolved: string[] = [];
+  for (const recordType of ['A', 'AAAA'] as const) {
+    try {
+      const ips = await Deno.resolveDns(host, recordType);
+      resolved.push(...ips);
+    } catch (_) {
+      // ignore missing record type
+    }
+  }
+  if (!resolved.length) {
+    return { ok: false, reason: 'DNS resolution failed for webhook hostname' };
+  }
+  for (const ip of resolved) {
+    const hostLiteral = ip.includes(':') ? `[${ip}]` : ip;
+    const ipCheck = validateWebhookUrl(`https://${hostLiteral}/`);
+    if (!ipCheck.ok) {
+      return { ok: false, reason: `Webhook hostname resolved to blocked IP (${ip})` };
+    }
+  }
+  return { ok: true };
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i];
+  return diff === 0;
+}
+
 async function deliverPayload(
   ep: { id: string; url: string; secret: string; format?: string },
   payloadObj: Record<string, unknown>,
@@ -72,6 +114,10 @@ async function deliverPayload(
   const check = validateWebhookUrl(ep.url);
   if (!check.ok) {
     return { status: 'failed', httpStatus: null, lastError: `SSRF blocked: ${check.reason}` };
+  }
+  const dnsCheck = await verifyPublicDns(ep.url);
+  if (!dnsCheck.ok) {
+    return { status: 'failed', httpStatus: null, lastError: `SSRF DNS blocked: ${dnsCheck.reason}` };
   }
 
   let targetUrl = check.url;
@@ -101,6 +147,7 @@ async function deliverPayload(
   try {
     const res = await fetch(targetUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'X-SiteMark-Event': event,
@@ -185,9 +232,13 @@ Deno.serve(async (req) => {
     });
   }
 
-  // All non-JWT modes verify optional WEBHOOK_DISPATCH_SECRET
+  // All non-JWT modes MUST verify WEBHOOK_DISPATCH_SECRET (fail closed)
   const expectedSecret = Deno.env.get('WEBHOOK_DISPATCH_SECRET');
-  if (expectedSecret && req.headers.get('X-Webhook-Secret') !== expectedSecret) {
+  if (!expectedSecret) {
+    return json({ error: 'Server misconfigured: WEBHOOK_DISPATCH_SECRET is not set' }, 500);
+  }
+  const providedSecret = req.headers.get('X-Webhook-Secret') ?? '';
+  if (!timingSafeEqualStr(providedSecret, expectedSecret)) {
     return new Response('Unauthorized', { status: 401 });
   }
 
