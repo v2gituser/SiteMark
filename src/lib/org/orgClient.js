@@ -3,6 +3,7 @@
  * (Phase 2 & Phase 3). Only active when Supabase is configured and signed in.
  */
 import { getSupabase } from '../auth/authClient.js';
+import { validateWebhookUrl } from '../integrations/enterpriseAdapters.js';
 
 async function requireClient() {
   const sb = await getSupabase();
@@ -100,7 +101,7 @@ export async function listApiKeys(orgId) {
   const sb = await requireClient();
   const { data, error } = await sb
     .from('api_keys')
-    .select('id, name, key_prefix, created_at, revoked_at')
+    .select('id, name, key_prefix, scopes, created_at, revoked_at')
     .eq('org_id', orgId)
     .order('created_at', { ascending: false });
   if (error) throw error;
@@ -111,12 +112,13 @@ export async function listApiKeys(orgId) {
  * Generates `smk_<48-hex>` client-side, stores ONLY its SHA-256 hash on the
  * server, and returns `{ record, plaintextKey }` so the full key is shown once.
  */
-export async function createApiKey(orgId, name) {
+export async function createApiKey(orgId, name, scopes = ['reports:read']) {
   const sb = await requireClient();
   const { data: auth } = await sb.auth.getUser();
   const plaintextKey = `smk_${randomHex(24)}`;
   const keyPrefix = plaintextKey.slice(0, 10);
   const keyHash = await sha256Hex(plaintextKey);
+  const safeScopes = Array.isArray(scopes) && scopes.length ? scopes : ['reports:read'];
 
   const { data, error } = await sb
     .from('api_keys')
@@ -125,9 +127,10 @@ export async function createApiKey(orgId, name) {
       name: name.trim(),
       key_prefix: keyPrefix,
       key_hash: keyHash,
+      scopes: safeScopes,
       created_by: auth?.user?.id || null,
     })
-    .select('id, name, key_prefix, created_at, revoked_at')
+    .select('id, name, key_prefix, scopes, created_at, revoked_at')
     .single();
   if (error) throw error;
   return { record: data, plaintextKey };
@@ -154,23 +157,41 @@ export async function listWebhooks(orgId) {
   return data || [];
 }
 
-export async function createWebhook(orgId, url, format = 'sitemark') {
+export async function createWebhook(
+  orgId,
+  url,
+  format = 'sitemark',
+  events = ['report.confirmed'],
+  customSecret = ''
+) {
+  const check = validateWebhookUrl(url);
+  if (!check.ok) throw new Error(check.reason);
   const sb = await requireClient();
-  const secret = `whsec_${randomHex(24)}`;
+  const secret = customSecret.trim() || `whsec_${randomHex(24)}`;
+  const safeEvents = Array.isArray(events) && events.length ? events : ['report.confirmed'];
   const { data, error } = await sb
     .from('webhook_endpoints')
     .insert({
       org_id: orgId,
-      url: url.trim(),
+      url: check.url,
       secret,
       format,
-      events: ['report.confirmed'],
+      events: safeEvents,
       active: true,
     })
     .select('id, url, format, events, active, created_at')
     .single();
   if (error) throw error;
   return { record: data, secret };
+}
+
+export async function sendTestWebhook(endpointId) {
+  const sb = await requireClient();
+  const { data, error } = await sb.functions.invoke('dispatch-webhook', {
+    body: { action: 'send_test', endpoint_id: endpointId },
+  });
+  if (error) throw error;
+  return data;
 }
 
 export async function deleteWebhook(id) {

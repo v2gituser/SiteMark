@@ -20,7 +20,9 @@ import {
   listWebhooks,
   reviewOrgReport,
   revokeApiKey,
+  sendTestWebhook,
 } from '../lib/org/orgClient.js';
+import { SUPPORTED_WEBHOOK_EVENTS } from '../lib/integrations/enterpriseAdapters.js';
 
 export default function SettingsView({
   lang = 'en',
@@ -64,11 +66,16 @@ export default function SettingsView({
   const [createdInviteToken, setCreatedInviteToken] = useState('');
   const [apiKeys, setApiKeys] = useState([]);
   const [newKeyName, setNewKeyName] = useState('');
+  const [newKeyWriteScope, setNewKeyWriteScope] = useState(false);
   const [createdApiKey, setCreatedApiKey] = useState('');
   const [webhooks, setWebhooks] = useState([]);
   const [newWebhookUrl, setNewWebhookUrl] = useState('');
   const [newWebhookFormat, setNewWebhookFormat] = useState('sitemark');
+  const [newWebhookSecret, setNewWebhookSecret] = useState('');
+  const [newWebhookEvents, setNewWebhookEvents] = useState(['report.confirmed']);
   const [createdWebhookSecret, setCreatedWebhookSecret] = useState('');
+  const [webhookTestMsg, setWebhookTestMsg] = useState('');
+  const [testingWebhookId, setTestingWebhookId] = useState(null);
   const [reviewReports, setReviewReports] = useState([]);
   const [orgError, setOrgError] = useState('');
 
@@ -472,30 +479,53 @@ export default function SettingsView({
               )}
 
               <h4 style={{ marginTop: 14 }}>{t('apiKeysTitle')}</h4>
-              <div className="row">
-                <input
-                  placeholder={t('apiKeyNamePlaceholder')}
-                  value={newKeyName}
-                  onChange={(e) => setNewKeyName(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={!newKeyName.trim()}
-                  onClick={async () => {
-                    setOrgError('');
-                    try {
-                      const { record, plaintextKey } = await createApiKey(activeOrgId, newKeyName);
-                      setApiKeys((prev) => [record, ...prev]);
-                      setCreatedApiKey(plaintextKey);
-                      setNewKeyName('');
-                    } catch (err) {
-                      setOrgError(err.message);
-                    }
-                  }}
-                >
-                  {t('createApiKeyBtn')}
-                </button>
+              <div className="inline-stack">
+                <div className="inline-field-row">
+                  <input
+                    placeholder={t('apiKeyNamePlaceholder')}
+                    value={newKeyName}
+                    onChange={(e) => setNewKeyName(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={!newKeyName.trim()}
+                    onClick={async () => {
+                      setOrgError('');
+                      try {
+                        const scopes = newKeyWriteScope
+                          ? ['reports:read', 'jobs:read', 'jobs:write', 'entries:write']
+                          : ['reports:read', 'jobs:read'];
+                        const { record, plaintextKey } = await createApiKey(
+                          activeOrgId,
+                          newKeyName,
+                          scopes
+                        );
+                        setApiKeys((prev) => [record, ...prev]);
+                        setCreatedApiKey(plaintextKey);
+                        setNewKeyName('');
+                      } catch (err) {
+                        setOrgError(err.message);
+                      }
+                    }}
+                  >
+                    {t('createApiKeyBtn')}
+                  </button>
+                </div>
+                <label className="m3-switch-row">
+                  <span className="m3-switch-copy">
+                    <span className="m3-switch-title">{t('apiKeyWriteScopeLabel')}</span>
+                    <span className="m3-switch-sub">{t('apiKeyWriteScopeHint')}</span>
+                  </span>
+                  <span className="m3-switch">
+                    <input
+                      type="checkbox"
+                      checked={newKeyWriteScope}
+                      onChange={(e) => setNewKeyWriteScope(e.target.checked)}
+                    />
+                    <span className="m3-switch-track" aria-hidden="true" />
+                  </span>
+                </label>
               </div>
               {createdApiKey && (
                 <div className="secret-copy-box" role="status">
@@ -536,45 +566,103 @@ export default function SettingsView({
               ))}
 
               <h4 style={{ marginTop: 14 }}>{t('webhooksTitle')}</h4>
-              <div className="row">
+              <div className="inline-stack">
                 <input
                   type="url"
                   placeholder="https://company.example/webhook"
                   value={newWebhookUrl}
                   onChange={(e) => setNewWebhookUrl(e.target.value)}
                 />
-                <select
-                  value={newWebhookFormat}
-                  onChange={(e) => setNewWebhookFormat(e.target.value)}
-                >
-                  <option value="sitemark">SiteMark JSON</option>
-                  <option value="sap_pm">SAP PM</option>
-                  <option value="maximo">IBM Maximo</option>
-                  <option value="servicenow">ServiceNow</option>
-                </select>
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={!newWebhookUrl.trim()}
-                  onClick={async () => {
-                    setOrgError('');
-                    try {
-                      const { record, secret } = await createWebhook(
-                        activeOrgId,
-                        newWebhookUrl,
-                        newWebhookFormat
-                      );
-                      setWebhooks((prev) => [record, ...prev]);
-                      setCreatedWebhookSecret(secret);
-                      setNewWebhookUrl('');
-                    } catch (err) {
-                      setOrgError(err.message);
-                    }
-                  }}
-                >
-                  {t('addWebhookBtn')}
-                </button>
+                <div className="inline-field-row">
+                  <select
+                    value={newWebhookFormat}
+                    onChange={(e) => setNewWebhookFormat(e.target.value)}
+                  >
+                    <option value="sitemark">SiteMark v1 (n8n / Make / Zapier)</option>
+                    <option value="teams">Microsoft Teams</option>
+                    <option value="slack">Slack</option>
+                    <option value="feishu">Feishu / Lark (飞书)</option>
+                    <option value="dingtalk">DingTalk (钉钉)</option>
+                    <option value="wecom">WeCom (企业微信)</option>
+                    <option value="sap_pm">SAP PM</option>
+                    <option value="maximo">IBM Maximo</option>
+                    <option value="servicenow">ServiceNow</option>
+                    <option value="procore">Procore Daily Log</option>
+                    <option value="smartsheet">Smartsheet</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={!newWebhookUrl.trim()}
+                    onClick={async () => {
+                      setOrgError('');
+                      setWebhookTestMsg('');
+                      try {
+                        const { record, secret } = await createWebhook(
+                          activeOrgId,
+                          newWebhookUrl,
+                          newWebhookFormat,
+                          newWebhookEvents,
+                          newWebhookSecret
+                        );
+                        setWebhooks((prev) => [record, ...prev]);
+                        setCreatedWebhookSecret(secret);
+                        setNewWebhookUrl('');
+                        setNewWebhookSecret('');
+                      } catch (err) {
+                        setOrgError(err.message);
+                      }
+                    }}
+                  >
+                    {t('addWebhookBtn')}
+                  </button>
+                </div>
+                {(newWebhookFormat === 'feishu' || newWebhookFormat === 'dingtalk') && (
+                  <input
+                    placeholder={t('botSecretPlaceholder')}
+                    value={newWebhookSecret}
+                    onChange={(e) => setNewWebhookSecret(e.target.value)}
+                  />
+                )}
+                <div className="chip-strip">
+                  {SUPPORTED_WEBHOOK_EVENTS.map((ev) => {
+                    const active = newWebhookEvents.includes(ev);
+                    return (
+                      <button
+                        key={ev}
+                        type="button"
+                        className="assist-chip"
+                        aria-pressed={active}
+                        style={
+                          active
+                            ? {
+                                background: 'var(--md-primary-container)',
+                                borderColor: 'var(--md-primary)',
+                              }
+                            : undefined
+                        }
+                        onClick={() =>
+                          setNewWebhookEvents((prev) =>
+                            prev.includes(ev)
+                              ? prev.length > 1
+                                ? prev.filter((x) => x !== ev)
+                                : prev
+                              : [...prev, ev]
+                          )
+                        }
+                      >
+                        {active ? '✓ ' : '+ '}
+                        {ev}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
+              {webhookTestMsg && (
+                <p className="confirmed" role="status">
+                  {webhookTestMsg}
+                </p>
+              )}
               {createdWebhookSecret && (
                 <div className="secret-copy-box" role="status">
                   <div>
@@ -596,8 +684,34 @@ export default function SettingsView({
                 <div key={wh.id} className="m3-list-tile">
                   <div className="m3-list-tile-main">
                     <span className="m3-list-tile-title">{wh.url}</span>
-                    <span className="m3-list-tile-sub">{wh.format || 'sitemark'}</span>
+                    <span className="m3-list-tile-sub">
+                      {wh.format || 'sitemark'} · {(wh.events || ['report.confirmed']).join(', ')}
+                    </span>
                   </div>
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={testingWebhookId === wh.id}
+                    onClick={async () => {
+                      setOrgError('');
+                      setWebhookTestMsg('');
+                      setTestingWebhookId(wh.id);
+                      try {
+                        const res = await sendTestWebhook(wh.id);
+                        if (res?.ok) {
+                          setWebhookTestMsg(t('webhookTestOk', { status: res.http_status || 200 }));
+                        } else {
+                          setOrgError(res?.error || t('webhookTestFailed'));
+                        }
+                      } catch (err) {
+                        setOrgError(err.message);
+                      } finally {
+                        setTestingWebhookId(null);
+                      }
+                    }}
+                  >
+                    {testingWebhookId === wh.id ? '…' : t('sendTestBtn')}
+                  </button>
                   <button
                     type="button"
                     className="danger"

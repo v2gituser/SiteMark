@@ -11,11 +11,13 @@ import {
   sanitizeWatermark,
 } from '../lib/watermark.js';
 import { workLogToMarkdown } from '../lib/markdown.js';
+import { shareCsvFile, workLogToCsv } from '../lib/worksheet.js';
 import { buildWorkLogPdf, downloadPdf, sharePdf } from '../lib/pdf/pdfReport.js';
 import {
   shareMarkdownFile,
   shareToAIAssistant,
   shareToWhatsApp,
+  shareViaEmail,
   shareViaNativeSheet,
 } from '../lib/share.js';
 import { createTranslator } from '../lib/i18n.js';
@@ -223,6 +225,9 @@ export default function ExportReportView({
     } else if (channel === 'whatsapp') {
       shareToWhatsApp(ctx);
       setExportSheetOpen(false);
+    } else if (channel === 'email') {
+      shareViaEmail(ctx);
+      setExportSheetOpen(false);
     } else if (channel === 'chatgpt') {
       await shareToAIAssistant({ ...ctx, provider: 'chatgpt' });
       setExportSheetOpen(false);
@@ -230,6 +235,29 @@ export default function ExportReportView({
       await shareToAIAssistant({ ...ctx, provider: 'gemini' });
       setExportNotice(t('sharedGeminiMsg'));
       setExportSheetOpen(false);
+    }
+  };
+
+  const handleCsvExport = async (mode = 'entries') => {
+    if (!hasRecords) return;
+    setExportError('');
+    setExportNotice('');
+    try {
+      const csv = workLogToCsv({
+        job: log?.job || currentJob,
+        records: jobRecords,
+        log,
+        mode,
+        lang,
+      });
+      const slug = (currentJob?.date || 'work-log').replace(/[^\w-]+/g, '-');
+      const filename = `sitemark-${slug}-${mode}.csv`;
+      const res = await shareCsvFile(csv, filename, `SiteMark ${mode}`);
+      if (res.method === 'native-file') setExportNotice(t('sharedNativeMsg'));
+      else if (res.method === 'downloaded') setExportNotice(t('exportedCsvMsg'));
+      setExportSheetOpen(false);
+    } catch (err) {
+      setExportError(err.message);
     }
   };
 
@@ -757,6 +785,21 @@ export default function ExportReportView({
             type="button"
             className="share-app-tile"
             disabled={!hasRecords}
+            onClick={() => handleOneTapShare('email')}
+          >
+            <span className="share-app-icon app-email" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <rect x="3" y="5" width="18" height="14" rx="2" />
+                <path d="m3 7 9 6 9-6" />
+              </svg>
+            </span>
+            <span className="share-app-label">{t('shareToEmailLabel')}</span>
+          </button>
+
+          <button
+            type="button"
+            className="share-app-tile"
+            disabled={!hasRecords}
             onClick={() => handleOneTapShare('chatgpt')}
           >
             <span className="share-app-icon app-chatgpt" aria-hidden="true">
@@ -835,6 +878,43 @@ export default function ExportReportView({
             </span>
             <span className="export-action-text">
               <span className="export-action-title">{t('sharePdfBtn')}</span>
+            </span>
+            <span className="export-action-chevron" aria-hidden="true">›</span>
+          </button>
+
+          <button
+            type="button"
+            className="export-action-row"
+            disabled={!hasRecords}
+            onClick={() => handleCsvExport('entries')}
+          >
+            <span className="export-action-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <path d="M3 9h18M3 15h18M9 3v18" />
+              </svg>
+            </span>
+            <span className="export-action-text">
+              <span className="export-action-title">{t('exportCsvEntriesBtn')}</span>
+              <span className="export-action-sub">{t('exportCsvEntriesSub')}</span>
+            </span>
+            <span className="export-action-chevron" aria-hidden="true">›</span>
+          </button>
+
+          <button
+            type="button"
+            className="export-action-row"
+            disabled={!hasRecords}
+            onClick={() => handleCsvExport('items')}
+          >
+            <span className="export-action-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+              </svg>
+            </span>
+            <span className="export-action-text">
+              <span className="export-action-title">{t('exportCsvItemsBtn')}</span>
+              <span className="export-action-sub">{t('exportCsvItemsSub')}</span>
             </span>
             <span className="export-action-chevron" aria-hidden="true">›</span>
           </button>

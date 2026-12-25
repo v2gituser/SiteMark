@@ -1,0 +1,99 @@
+{
+  "name": "SiteMark → Spreadsheet + Safety Alert + PDF Archive",
+  "nodes": [
+    {
+      "id": "1",
+      "name": "SiteMark Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sitemark-report",
+        "responseMode": "onReceived"
+      }
+    },
+    {
+      "id": "2",
+      "name": "Verify HMAC-SHA256 Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = $env.SITEMARK_WEBHOOK_SECRET || '';\nconst sigHeader = $input.first().json.headers?.['x-sitemark-signature'] || '';\nconst bodyObj = $input.first().json.body || {};\nif (secret && sigHeader) {\n  const parts = Object.fromEntries(sigHeader.split(',').map(p => p.split('=')));\n  const raw = JSON.stringify(bodyObj);\n  const expected = crypto.createHmac('sha256', secret).update(`${parts.t}.${raw}`).digest('hex');\n  if (parts.v1 !== expected) {\n    throw new Error('Invalid SiteMark webhook signature');\n  }\n}\nreturn [{ json: bodyObj }];"
+      }
+    },
+    {
+      "id": "3",
+      "name": "Append Row to Master Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [720, 180],
+      "parameters": {
+        "operation": "append",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.summary.date }}",
+            "Job Number": "={{ $json.summary.job_number }}",
+            "Customer": "={{ $json.summary.customer }}",
+            "Site": "={{ $json.summary.site }}",
+            "Equipment": "={{ $json.summary.equipment_id }}",
+            "Confirmed By": "={{ $json.summary.confirmed_by }}",
+            "Open Issues": "={{ $json.summary.open_issues_count }}",
+            "Safety Count": "={{ $json.summary.safety_count }}",
+            "PDF URL": "={{ $json.summary.pdf_url }}"
+          }
+        }
+      }
+    },
+    {
+      "id": "4",
+      "name": "High-Severity Safety Check",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [720, 400],
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.summary.has_high_severity }}",
+              "value2": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "5",
+      "name": "Escalate to Project Manager Chat",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [980, 400],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PM_ESCALATION_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { text: `[URGENT SAFETY] ${$json.summary.customer} · ${$json.summary.site} · ${$json.summary.equipment_id} — ${$json.summary.pdf_url}` } }}"
+      }
+    }
+  ],
+  "connections": {
+    "SiteMark Webhook Trigger": {
+      "main": [[{ "node": "Verify HMAC-SHA256 Signature", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC-SHA256 Signature": {
+      "main": [
+        [
+          { "node": "Append Row to Master Sheet", "type": "main", "index": 0 },
+          { "node": "High-Severity Safety Check", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "High-Severity Safety Check": {
+      "main": [[{ "node": "Escalate to Project Manager Chat", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" }
+}

@@ -120,6 +120,34 @@ export function shareToWhatsApp({ job, records, log, lang = 'en' }) {
 }
 
 /**
+ * 1-Tap Email Daily Report (`mailto:?subject=...&body=...`).
+ * Body is capped at 1,800 chars before encoding so iOS Mail, Gmail, and
+ * Outlook mobile never truncate or fail on long logs.
+ */
+export function shareViaEmail({ job, records, log, lang = 'en' }) {
+  const subjectParts = [
+    '[SiteMark]',
+    job?.date,
+    job?.customer,
+    job?.site,
+    job?.job_number ? `#${job.job_number}` : '',
+  ].filter(Boolean);
+  const subject = subjectParts.join(' · ');
+
+  const md = workLogToMarkdown({ job, records, log, target: 'notion', lang });
+  const attachHint =
+    lang === 'zh'
+      ? '\n\n（如需附带正式 PDF 报告，请在 SiteMark 中导出 PDF 后添加为附件）'
+      : '\n\n(Tip: Export PDF in SiteMark to attach the formal report to this email.)';
+  const body =
+    md.length > 1800 ? `${md.slice(0, 1800)}\n…${attachHint}` : `${md}${attachHint}`;
+
+  const url = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  window.location.href = url;
+  return { method: 'email' };
+}
+
+/**
  * 1-Tap Send Work Log to ChatGPT or Gemini for further analysis/summarization.
  * - `provider === 'chatgpt'`: opens ChatGPT with pre-filled prompt (`?q=...`)
  * - `provider === 'gemini'`: copies formatted prompt to clipboard and opens Gemini

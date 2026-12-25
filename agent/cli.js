@@ -57,6 +57,7 @@ Commands:
   resolve                Resolve a needs_confirmation item (--target-id|--index --action edit|confirm_unknown|delete --unit --qty --model)
   confirm                Confirm the generated work log (--by "Name")
   export-md              Export Markdown (--target obsidian|notion --lang en|zh --out file.md)
+  export-csv             Export Worksheet CSV (--mode entries|items --lang en|zh --out file.csv)
   import-backup <file>   Import a PWA sitemark-backup.json (--mode merge|replace)
   export-backup          Output full native sitemark-backup.json (--out file.json)
   call <tool> [json]     Invoke any engine tool directly with a JSON payload
@@ -184,6 +185,26 @@ function main() {
       }
       if (flags.raw) {
         process.stdout.write(result.markdown + '\n');
+        return;
+      }
+      break;
+    }
+    case 'export-csv': {
+      result = runTool(dataPath, 'export_csv', {
+        job_id: flags['job-id'] || flags.job_id,
+        mode: flags.mode || 'entries',
+        lang: flags.lang || 'en',
+      });
+      if (flags.out) {
+        fs.writeFileSync(flags.out, result.csv, 'utf8');
+        process.stdout.write(
+          JSON.stringify({ written: flags.out, mode: result.mode, lang: result.lang }, null, 2) +
+            '\n'
+        );
+        return;
+      }
+      if (flags.raw) {
+        process.stdout.write(result.csv);
         return;
       }
       break;

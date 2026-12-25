@@ -11,10 +11,19 @@ import {
 } from '../src/lib/agentEngine.js';
 import {
   formatWebhookPayload,
+  toDingTalkMarkdown,
+  toFeishuCard,
   toMaximoWorkOrder,
+  toProcoreDailyLog,
   toSapPmNotification,
   toServiceNowIncident,
+  toSlackBlockKit,
+  toSmartsheetRow,
+  toTeamsAdaptiveCard,
+  toWeComMarkdown,
+  validateWebhookUrl,
 } from '../src/lib/integrations/enterpriseAdapters.js';
+import { sanitizeCsvCell, workLogToCsv } from '../src/lib/worksheet.js';
 import {
   isAIRefinerConfigured,
   resolveAiRefineEndpoint,
@@ -284,4 +293,86 @@ test('Phase 2/3: enterprise adapters (SAP PM, Maximo, ServiceNow) and server-sid
     isAIRefinerConfigured({ supabaseUrl: 'https://demo.supabase.co', accessToken: 'jwt' }),
     true
   );
+});
+
+test('Connectivity Plan: dual-grain CSV (BOM + CWE-1236), chat/PM adapters, and SSRF guard', () => {
+  // 1. CWE-1236 formula injection neutralization vs real negative numbers
+  assert.equal(sanitizeCsvCell('=CMD("calc")'), `"'=CMD(""calc"")"`);
+  assert.equal(sanitizeCsvCell('@SUM(A1:A2)'), "'@SUM(A1:A2)");
+  assert.equal(sanitizeCsvCell('- check pump'), "'- check pump");
+  assert.equal(sanitizeCsvCell('-4.2'), '-4.2');
+  assert.equal(sanitizeCsvCell('华东, "制造"'), '"华东, ""制造"""');
+
+  // 2. Dual-grain CSV via workLogToCsv & agentEngine export_csv
+  let state = createEmptyState();
+  state = executeAgentTool(state, 'create_job', {
+    customer: '华东制造',
+    site: '二号车间',
+    job_number: 'WO-88',
+    equipment_id: 'PUMP-01',
+  }).state;
+  state = executeAgentTool(state, 'add_entry', {
+    text: '电压 380 V，换了 bearing 6205 1 个',
+    tags: ['读数', '零件'],
+  }).state;
+  state = executeAgentTool(state, 'add_entry', {
+    text: '=SUM(1,2) 安全隐患，下周一复检',
+    tags: ['故障'],
+  }).state;
+  state = executeAgentTool(state, 'generate_work_log', {}).state;
+
+  const entriesCsv = executeAgentTool(state, 'export_csv', { mode: 'entries', lang: 'zh' }).result.csv;
+  assert.ok(entriesCsv.startsWith('\uFEFF'));
+  assert.ok(entriesCsv.includes('华东制造'));
+  assert.ok(entriesCsv.includes("'=SUM(1,2)"));
+  // Header + 2 entry rows
+  assert.equal(entriesCsv.trim().split('\r\n').length, 3);
+
+  const itemsCsv = executeAgentTool(state, 'export_csv', { mode: 'items', lang: 'en' }).result.csv;
+  assert.ok(itemsCsv.startsWith('\uFEFF'));
+  assert.ok(itemsCsv.includes('bearing'));
+  assert.ok(itemsCsv.includes('380'));
+
+  // 3. All Tier 2 & Tier 3 webhook adapters
+  const sampleReport = {
+    id: 'rep-900',
+    org_id: 'org-1',
+    job_id: 'job-9',
+    version: 1,
+    confirmed_at: '2026-12-25T01:00:00Z',
+    confirmed_by: 'Li Ming',
+    pdf_url: 'https://example.com/rep.pdf',
+    pdf_sha256: 'deadbeef',
+    log: state.log,
+  };
+
+  const v1 = formatWebhookPayload('sitemark', sampleReport, { event: 'report.confirmed', eventId: 'evt_1' });
+  assert.equal(v1.schema_version, '1.0');
+  assert.equal(v1.event_id, 'evt_1');
+  assert.equal(v1.summary.customer, '华东制造');
+  assert.equal(v1.summary.readings_count, 1);
+
+  const teams = toTeamsAdaptiveCard(sampleReport);
+  assert.equal(teams.attachments[0].content.version, '1.4');
+  assert.equal(toSlackBlockKit(sampleReport).blocks[0].type, 'header');
+  assert.equal(toFeishuCard(sampleReport).msg_type, 'interactive');
+  assert.equal(toDingTalkMarkdown(sampleReport).msgtype, 'markdown');
+  const wecom = toWeComMarkdown(sampleReport);
+  assert.equal(wecom.msgtype, 'markdown');
+  assert.ok(new TextEncoder().encode(wecom.markdown.content).length <= 4096);
+  assert.equal(toProcoreDailyLog(sampleReport).system, 'PROCORE_DAILY_LOG');
+  assert.equal(toSmartsheetRow(sampleReport).system, 'SMARTSHEET');
+
+  // 4. SSRF guard
+  assert.equal(validateWebhookUrl('https://hooks.slack.com/services/T0/B0/XX').ok, true);
+  assert.equal(validateWebhookUrl('http://hooks.slack.com/services/T0/B0/XX').ok, false);
+  assert.equal(validateWebhookUrl('https://localhost/hook').ok, false);
+  assert.equal(validateWebhookUrl('https://127.0.0.1/hook').ok, false);
+  assert.equal(validateWebhookUrl('https://10.0.0.5/hook').ok, false);
+  assert.equal(validateWebhookUrl('https://192.168.1.10/hook').ok, false);
+  assert.equal(validateWebhookUrl('https://169.254.169.254/latest/meta-data').ok, false);
+  assert.equal(validateWebhookUrl('https://[::1]/hook').ok, false);
+
+  // Sanity check direct workLogToCsv export
+  assert.ok(workLogToCsv({ job: state.jobs[0], records: state.records, log: state.log }).startsWith('\uFEFF'));
 });

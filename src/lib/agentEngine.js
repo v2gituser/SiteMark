@@ -1,5 +1,6 @@
 import { generateWorkLog } from './extraction.js';
 import { workLogToMarkdown } from './markdown.js';
+import { workLogToCsv } from './worksheet.js';
 import { mergeBackup, replaceWithBackup, validateBackup } from './backup.js';
 import { localDate, makeId } from './format.js';
 
@@ -286,6 +287,28 @@ export const AGENT_TOOLS = [
           type: 'string',
           enum: ['obsidian', 'notion'],
           description: 'Markdown flavor (default obsidian)',
+        },
+        lang: {
+          type: 'string',
+          enum: ['en', 'zh'],
+          description: 'Output language (default en)',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'export_csv',
+    description:
+      'Export a job work log as an Excel/Google Sheets/Smartsheet-compatible UTF-8 BOM CSV (entries grain or items punch-list grain) with CWE-1236 formula-injection protection.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'string', description: 'Job ID (defaults to current job)' },
+        mode: {
+          type: 'string',
+          enum: ['entries', 'items'],
+          description: 'entries (1 row per work log entry, default) or items (punch list / readings / parts)',
         },
         lang: {
           type: 'string',
@@ -793,6 +816,34 @@ export function executeAgentTool(rawState, toolName, args = {}) {
           target,
           lang,
           markdown,
+        },
+      };
+    }
+
+    case 'export_csv': {
+      const job = resolveJob(state, input.job_id);
+      if (!job) {
+        throw new Error('No job selected or found.');
+      }
+      const jobRecords = state.records.filter((r) => r.job_id === job.id);
+      const log = state.log?.job_id === job.id ? state.log : generateWorkLog(jobRecords);
+      const mode = input.mode === 'items' ? 'items' : 'entries';
+      const lang = input.lang === 'zh' ? 'zh' : 'en';
+      const csv = workLogToCsv({
+        job,
+        records: jobRecords,
+        log,
+        mode,
+        lang,
+      });
+      return {
+        state,
+        mutated: false,
+        result: {
+          job_id: job.id,
+          mode,
+          lang,
+          csv,
         },
       };
     }
