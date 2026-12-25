@@ -16,14 +16,46 @@ import {
 import { loadState as loadLegacyState } from '../storage.js';
 import { makeId } from '../format.js';
 
+function dataUrlSignature(dataUrl) {
+  const s = String(dataUrl || '');
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${s.length}:${(h >>> 0).toString(16)}`;
+}
+
 function tx(db, stores, mode, fn) {
   return new Promise((resolve, reject) => {
     const t = db.transaction(stores, mode);
     let out;
-    Promise.resolve(fn(t)).then((v) => (out = v), reject);
-    t.oncomplete = () => resolve(out);
-    t.onerror = () => reject(t.error);
-    t.onabort = () => reject(t.error || new Error('Transaction aborted'));
+    let fnDone = false;
+    let txDone = false;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    const maybeResolve = () => {
+      if (settled || !fnDone || !txDone) return;
+      settled = true;
+      resolve(out);
+    };
+    Promise.resolve()
+      .then(() => fn(t))
+      .then((v) => {
+        out = v;
+        fnDone = true;
+        maybeResolve();
+      }, fail);
+    t.oncomplete = () => {
+      txDone = true;
+      maybeResolve();
+    };
+    t.onerror = () => fail(t.error);
+    t.onabort = () => fail(t.error || new Error('Transaction aborted'));
   });
 }
 
@@ -179,6 +211,7 @@ export async function createRepo() {
       }
     );
 
+    const mediaById = new Map(allMedia.map((m) => [m.id, m]));
     const mediaByRecord = new Map();
     for (const m of allMedia) {
       const list = mediaByRecord.get(m.record_id) || [];
@@ -191,7 +224,10 @@ export async function createRepo() {
 
     for (const rec of allRecords) {
       const hydrated = { ...rec, image: rec.image || null, audio: rec.audio || null };
-      const attached = mediaByRecord.get(rec.id) || [];
+      // Strictly hydrate media IDs referenced by rec.media so deleted media never resurrects.
+      const attached = Array.isArray(rec.media)
+        ? rec.media.map((ref) => mediaById.get(ref.id)).filter(Boolean)
+        : mediaByRecord.get(rec.id) || [];
       for (const m of attached) {
         if (!m.blob) continue;
         try {
@@ -239,7 +275,7 @@ export async function createRepo() {
 
     const preparedMedia = [];
     const preparedRecords = allIncomingRecords.map((rec) => {
-      const mediaRefs = Array.isArray(rec.media) ? [...rec.media] : [];
+      let mediaRefs = Array.isArray(rec.media) ? [...rec.media] : [];
       if (typeof rec.image === 'string' && rec.image.startsWith('data:')) {
         const mediaId = `med-img-${rec.id}`;
         const blob = dataUrlToBlob(rec.image);
@@ -249,10 +285,13 @@ export async function createRepo() {
           kind: 'image',
           blob,
           mime: blob.type,
+          byte_sig: dataUrlSignature(rec.image),
         });
         if (!mediaRefs.some((m) => m.id === mediaId)) {
           mediaRefs.push({ id: mediaId, kind: 'image', path: null });
         }
+      } else if (rec.image === null) {
+        mediaRefs = mediaRefs.filter((m) => m.kind !== 'image');
       }
       if (typeof rec.audio === 'string' && rec.audio.startsWith('data:')) {
         const mediaId = `med-aud-${rec.id}`;
@@ -263,10 +302,13 @@ export async function createRepo() {
           kind: 'audio',
           blob,
           mime: blob.type,
+          byte_sig: dataUrlSignature(rec.audio),
         });
         if (!mediaRefs.some((m) => m.id === mediaId)) {
           mediaRefs.push({ id: mediaId, kind: 'audio', path: null });
         }
+      } else if (rec.audio === null) {
+        mediaRefs = mediaRefs.filter((m) => m.kind !== 'audio');
       }
       const { image: _img, audio: _aud, ...clean } = rec;
       return { ...clean, media: mediaRefs };
@@ -302,6 +344,9 @@ export async function createRepo() {
           const changed =
             !prev ||
             prev.deleted_at !== null ||
+            (prev.org_id || null) !== (candidate.org_id || null) ||
+            (prev.external_id || null) !== (candidate.external_id || null) ||
+            (prev.assigned_to || null) !== (candidate.assigned_to || null) ||
             prev.date !== candidate.date ||
             prev.customer !== candidate.customer ||
             prev.site !== candidate.site ||
@@ -347,12 +392,17 @@ export async function createRepo() {
           const prev = prevRecMap.get(rec.id);
           const changed =
             !prev ||
+            prev.job_id !== rec.job_id ||
+            (prev.org_id || null) !== (rec.org_id || null) ||
+            prev.time !== rec.time ||
             prev.text !== rec.text ||
             prev.deleted_at !== rec.deleted_at ||
+            (prev.equipment_id || '') !== (rec.equipment_id || '') ||
             prev.ai_refined_text !== rec.ai_refined_text ||
             prev.ai_status !== rec.ai_status ||
             prev.watermark_enabled !== rec.watermark_enabled ||
             prev.watermark_text !== rec.watermark_text ||
+            JSON.stringify(prev.gps || null) !== JSON.stringify(rec.gps || null) ||
             JSON.stringify(prev.tags || []) !== JSON.stringify(rec.tags || []) ||
             JSON.stringify(prev.media || []) !== JSON.stringify(rec.media || []);
           if (changed) {
@@ -375,10 +425,28 @@ export async function createRepo() {
           }
         }
 
+        const referencedMediaIds = new Set();
+        for (const rec of preparedRecords) {
+          for (const ref of rec.media || []) {
+            if (ref?.id) referencedMediaIds.add(ref.id);
+          }
+        }
+
+        // Remove unreferenced or orphaned media blobs (deleted photos/audio or hard-deleted records)
+        for (const prev of existingMedia) {
+          if (!referencedMediaIds.has(prev.id)) {
+            mediaStore.delete(prev.id);
+          }
+        }
+
         const prevMediaMap = new Map(existingMedia.map((m) => [m.id, m]));
         for (const m of preparedMedia) {
           const prev = prevMediaMap.get(m.id);
-          if (!prev || prev.blob?.size !== m.blob.size) {
+          const mediaChanged =
+            !prev ||
+            (m.byte_sig && prev.byte_sig !== m.byte_sig) ||
+            prev.blob?.size !== m.blob.size;
+          if (mediaChanged) {
             mediaStore.put({
               ...m,
               remote_path: null,

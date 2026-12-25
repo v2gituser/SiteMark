@@ -13,6 +13,7 @@
     "preview": "vite preview",
     "mcp": "node agent/mcp-server.js",
     "cli": "node agent/cli.js",
+    "test": "node --test agent/agent.test.js test/*.test.js",
     "test:agent": "node --test agent/agent.test.js"
   },
   "dependencies": {
@@ -30,6 +31,7 @@
   "devDependencies": {
     "@capacitor/cli": "^9.2.1",
     "@vitejs/plugin-react": "^4.3.4",
+    "fake-indexeddb": "^6.2.9",
     "vite": "^6.2.0"
   }
 }

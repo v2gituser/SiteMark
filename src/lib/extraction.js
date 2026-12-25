@@ -143,9 +143,7 @@ export function generateWorkLog(records) {
     const prefix = r.id || `record-${index}`;
     const equipmentId = (r.equipment_id || '').trim();
 
-    let eq = equipmentId
-      ? out.equipment.find((x) => x.equipment_id === equipmentId)
-      : null;
+    let eq = out.equipment.find((x) => x.equipment_id === equipmentId);
     if (!eq) {
       eq = {
         equipment_id: equipmentId,

@@ -127,6 +127,7 @@ export default function App() {
   const stateRef = useRef(state);
   stateRef.current = state;
   const repoRef = useRef(null);
+  const persistInFlightRef = useRef(0);
   const syncEngineRef = useRef(null);
   const cloudConfigured = isCloudConfigured();
   const [session, setSession] = useState(null);
@@ -389,13 +390,21 @@ export default function App() {
       adapter: createSupabaseAdapter(),
       onStatus: async (status) => {
         setSyncStatus(status);
-        if (status.state === 'idle' && status.pulled > 0 && repoRef.current) {
+        if (
+          status.state === 'idle' &&
+          status.pulled > 0 &&
+          repoRef.current &&
+          persistInFlightRef.current === 0
+        ) {
           try {
             const refreshed = await repoRef.current.loadSnapshot();
-            setState((prev) => ({
+            if (persistInFlightRef.current > 0) return;
+            const merged = {
               ...refreshed,
-              currentJobId: refreshed.currentJobId || prev.currentJobId,
-            }));
+              currentJobId: refreshed.currentJobId || stateRef.current.currentJobId,
+            };
+            stateRef.current = merged;
+            setState(merged);
           } catch (_) {
             // keep current UI state if refresh fails
           }
@@ -414,6 +423,7 @@ export default function App() {
     async (nextState) => {
       stateRef.current = nextState;
       setState(nextState);
+      persistInFlightRef.current += 1;
       try {
         if (!repoRef.current) {
           repoRef.current = await createRepo();
@@ -431,6 +441,8 @@ export default function App() {
         setStorageUnavailable(true);
         setSaveError(`${t('saveFailed')}: ${err.message}`);
         return false;
+      } finally {
+        persistInFlightRef.current = Math.max(0, persistInFlightRef.current - 1);
       }
     },
     [t]
@@ -509,35 +521,33 @@ export default function App() {
       .then((refinedList) => {
         if (cancelled || !refinedList) return;
         const byId = new Map(refinedList.map((item) => [item.id, item]));
-        setState((prev) => {
-          const next = {
-            ...prev,
-            records: prev.records.map((r) => {
-              const hit = byId.get(r.id);
-              if (!hit) {
-                return queuedIds.has(r.id) ? { ...r, ai_status: 'local' } : r;
-              }
-              return {
-                ...r,
-                ai_status: 'refined',
-                ai_refined_text: hit.text || null,
-              };
-            }),
-          };
-          if (repoRef.current) {
-            repoRef.current.saveSnapshot(next).catch(() => {});
-          }
-          return next;
-        });
+        const cur = stateRef.current;
+        const next = {
+          ...cur,
+          records: cur.records.map((r) => {
+            const hit = byId.get(r.id);
+            if (!hit) {
+              return queuedIds.has(r.id) ? { ...r, ai_status: 'local' } : r;
+            }
+            return {
+              ...r,
+              ai_status: 'refined',
+              ai_refined_text: hit.text || null,
+            };
+          }),
+        };
+        persist(next);
       })
       .catch(() => {
         if (cancelled) return;
-        setState((prev) => ({
-          ...prev,
-          records: prev.records.map((r) =>
+        const cur = stateRef.current;
+        const next = {
+          ...cur,
+          records: cur.records.map((r) =>
             queuedIds.has(r.id) ? { ...r, ai_status: 'error' } : r
           ),
-        }));
+        };
+        persist(next);
       });
 
     return () => {
@@ -847,7 +857,8 @@ export default function App() {
             });
             syncEngineRef.current?.syncOnce();
           })
-          .catch(() => {
+          .catch((err) => {
+            showToast(`${t('pdfErrorMsg')}: ${err?.message || ''}`, { variant: 'error' });
             repoRef.current
               ?.saveReportVersion({
                 job_id: nextLog.job_id,

@@ -1,5 +1,23 @@
 import { createTranslator } from './i18n.js';
 
+function dedupeById(list) {
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
+function normalizeRecord(rec) {
+  return {
+    ...rec,
+    time: typeof rec.time === 'string' ? rec.time : '',
+  };
+}
+
 export function validateBackup(parsed, lang = 'en') {
   const t = createTranslator(lang);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -14,14 +32,33 @@ export function validateBackup(parsed, lang = 'en') {
     }
   }
   for (const rec of parsed.records) {
-    if (!rec || typeof rec !== 'object' || typeof rec.id !== 'string' || !rec.id) {
+    if (
+      !rec ||
+      typeof rec !== 'object' ||
+      typeof rec.id !== 'string' ||
+      !rec.id ||
+      (rec.job_id !== undefined && rec.job_id !== null && typeof rec.job_id !== 'string')
+    ) {
       throw new Error(t('backupInvalidRecord'));
     }
   }
+  const rawTrash = Array.isArray(parsed.trash) ? parsed.trash : [];
+  for (const item of rawTrash) {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id) {
+      throw new Error(t('backupInvalidRecord'));
+    }
+  }
+  const jobs = dedupeById(parsed.jobs);
+  const records = dedupeById(parsed.records).map(normalizeRecord);
+  const recordIds = new Set(records.map((r) => r.id));
+  const trash = dedupeById(rawTrash)
+    .filter((item) => !recordIds.has(item.id))
+    .map(normalizeRecord);
+
   return {
-    jobs: parsed.jobs,
-    records: parsed.records,
-    trash: Array.isArray(parsed.trash) ? parsed.trash : [],
+    jobs,
+    records,
+    trash,
     log: parsed.log && typeof parsed.log === 'object' ? parsed.log : null,
     settings:
       parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {},

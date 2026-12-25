@@ -19,6 +19,10 @@ function buildTitle(job) {
  * Generate clean Markdown compatible with both Obsidian and Notion.
  * target: 'obsidian' adds YAML frontmatter; 'notion' omits YAML for clean paste/import.
  */
+function yamlQuote(value) {
+  return JSON.stringify(String(value ?? ''));
+}
+
 export function workLogToMarkdown({
   job,
   records = [],
@@ -32,11 +36,11 @@ export function workLogToMarkdown({
 
   if (target === 'obsidian') {
     lines.push('---');
-    lines.push(`title: "${title.replace(/"/g, '\\"')}"`);
+    lines.push(`title: ${yamlQuote(title)}`);
     if (job?.date) lines.push(`date: ${job.date}`);
-    if (job?.customer) lines.push(`customer: "${job.customer.replace(/"/g, '\\"')}"`);
-    if (job?.site) lines.push(`site: "${job.site.replace(/"/g, '\\"')}"`);
-    if (job?.job_number) lines.push(`job_number: "${job.job_number.replace(/"/g, '\\"')}"`);
+    if (job?.customer) lines.push(`customer: ${yamlQuote(job.customer)}`);
+    if (job?.site) lines.push(`site: ${yamlQuote(job.site)}`);
+    if (job?.job_number) lines.push(`job_number: ${yamlQuote(job.job_number)}`);
     lines.push(`status: ${log?.confirmed_at ? 'confirmed' : 'draft'}`);
     lines.push('tags:');
     lines.push('  - sitemark');
@@ -120,7 +124,9 @@ export function workLogToMarkdown({
   }
 
   lines.push(`## ${t('mdLogEntriesTitle')}`);
-  const sorted = records.slice().sort((a, b) => a.time.localeCompare(b.time));
+  const sorted = records
+    .slice()
+    .sort((a, b) => String(a?.time || '').localeCompare(String(b?.time || '')));
   if (sorted.length === 0) {
     lines.push(`- ${t('mdNoEntries')}`);
   } else {

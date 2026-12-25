@@ -133,6 +133,10 @@ export default function SettingsView({
     setRestoreMsg('');
     setRestoreError('');
     try {
+      const MAX_BACKUP_BYTES = 200 * 1024 * 1024; // 200 MB (accommodates inline photo/audio backups)
+      if (file.size > MAX_BACKUP_BYTES) {
+        throw new Error(t('backupInvalidFormat'));
+      }
       const text = await file.text();
       const parsed = JSON.parse(text);
       const valid = validateBackup(parsed, lang);
