@@ -16,6 +16,16 @@ import {
 import { loadState as loadLegacyState } from '../storage.js';
 import { makeId } from '../format.js';
 
+export const MAX_OUTBOX_ATTEMPTS = 8;
+const MAX_BACKOFF_MS = 5 * 60_000;
+
+function isOutboxOpReady(op, nowMs, maxAttempts = MAX_OUTBOX_ATTEMPTS) {
+  if (op.quarantined || (op.attempts || 0) >= maxAttempts) return false;
+  if (!op.attempts || !op.last_attempt_at) return true;
+  const delay = Math.min(2000 * 2 ** (op.attempts - 1), MAX_BACKOFF_MS);
+  return nowMs - Date.parse(op.last_attempt_at) >= delay;
+}
+
 function dataUrlSignature(dataUrl) {
   const s = String(dataUrl || '');
   let h = 0x811c9dc5;
@@ -145,19 +155,73 @@ export async function createRepo() {
   }
 
   async function markMediaUploaded(mediaId, remotePath) {
-    await tx(db, [STORES.media], 'readwrite', async (t) => {
-      const store = t.objectStore(STORES.media);
-      const existing = await reqP(store.get(mediaId));
+    const now = new Date().toISOString();
+    await tx(db, [STORES.media, STORES.records, STORES.outbox], 'readwrite', async (t) => {
+      const mediaStore = t.objectStore(STORES.media);
+      const recordsStore = t.objectStore(STORES.records);
+      const outboxStore = t.objectStore(STORES.outbox);
+
+      const existing = await reqP(mediaStore.get(mediaId));
       if (!existing) return;
-      store.put({
+      mediaStore.put({
         ...existing,
         remote_path: remotePath,
-        uploaded_at: new Date().toISOString(),
+        uploaded_at: now,
+      });
+
+      const parent = await reqP(recordsStore.get(existing.record_id));
+      if (!parent || parent.purged) return;
+      const refs = Array.isArray(parent.media) ? [...parent.media] : [];
+      const idx = refs.findIndex((r) => r.id === mediaId);
+      if (idx >= 0) {
+        if (refs[idx].path === remotePath) return;
+        refs[idx] = { ...refs[idx], path: remotePath };
+      } else {
+        refs.push({ id: mediaId, kind: existing.kind, path: remotePath });
+      }
+      recordsStore.put({
+        ...parent,
+        media: refs,
+        updated_at: now,
+        device_id: deviceId,
+      });
+      outboxStore.add({
+        entity: STORES.records,
+        entity_id: parent.id,
+        op: 'upsert',
+        queued_at: now,
+        attempts: 0,
       });
     });
   }
 
-  async function saveReportVersion({ job_id, org_id = null, log, pdf_blob = null, sha256 = null }) {
+  async function saveDownloadedMedia(recordId, ref, blob) {
+    const row = {
+      id: ref.id,
+      record_id: recordId,
+      kind: ref.kind || 'image',
+      blob,
+      mime: blob.type || 'application/octet-stream',
+      remote_path: ref.path,
+      uploaded_at: new Date().toISOString(),
+    };
+    await tx(db, [STORES.media], 'readwrite', (t) => {
+      t.objectStore(STORES.media).put(row);
+    });
+    return row;
+  }
+
+  async function saveReportVersion({
+    job_id,
+    org_id = null,
+    log,
+    pdf_blob = null,
+    sha256 = null,
+    deferSync = false,
+    pdf_pending = false,
+    lang = 'en',
+    watermark = null,
+  }) {
     const existing = await tx(db, [STORES.reports], 'readonly', (t) =>
       reqP(t.objectStore(STORES.reports).index('job_id').getAll(job_id))
     );
@@ -174,20 +238,54 @@ export async function createRepo() {
       confirmed_by: log?.confirmed_by || '',
       pdf_blob,
       pdf_sha256: sha256,
+      pdf_pending: Boolean(pdf_pending),
+      lang,
+      watermark,
       created_at: now,
       device_id: deviceId,
     };
     await tx(db, [STORES.reports, STORES.outbox], 'readwrite', (t) => {
       t.objectStore(STORES.reports).put(reportRow);
+      if (!deferSync) {
+        t.objectStore(STORES.outbox).add({
+          entity: STORES.reports,
+          entity_id: reportRow.id,
+          op: 'insert',
+          queued_at: now,
+          attempts: 0,
+        });
+      }
+    });
+    return reportRow;
+  }
+
+  async function attachReportPdf(reportId, pdfBlob, sha256) {
+    const now = new Date().toISOString();
+    await tx(db, [STORES.reports, STORES.outbox], 'readwrite', async (t) => {
+      const store = t.objectStore(STORES.reports);
+      const existing = await reqP(store.get(reportId));
+      if (!existing) return;
+      store.put({
+        ...existing,
+        pdf_blob: pdfBlob,
+        pdf_sha256: sha256,
+        pdf_pending: false,
+      });
       t.objectStore(STORES.outbox).add({
         entity: STORES.reports,
-        entity_id: reportRow.id,
+        entity_id: reportId,
         op: 'insert',
         queued_at: now,
         attempts: 0,
       });
     });
-    return reportRow;
+  }
+
+  async function listPendingPdfReports() {
+    const all = await tx(db, [STORES.reports], 'readonly', (t) =>
+      reqP(t.objectStore(STORES.reports).getAll())
+    );
+    return all.filter((r) => r.pdf_pending === true);
   }
 
   /**
@@ -223,6 +321,7 @@ export async function createRepo() {
     const trashRecords = [];
 
     for (const rec of allRecords) {
+      if (rec.purged) continue;
       const hydrated = { ...rec, image: rec.image || null, audio: rec.audio || null };
       // Strictly hydrate media IDs referenced by rec.media so deleted media never resurrects.
       const attached = Array.isArray(rec.media)
@@ -418,10 +517,25 @@ export async function createRepo() {
           }
         }
 
-        // Hard-deleted from recycle bin -> keep deleted locally
+        // Hard-deleted from recycle bin / clear data -> tombstone for sync (stays hidden locally)
         for (const prev of existingRecords) {
-          if (!nextRecIds.has(prev.id)) {
-            recordsStore.delete(prev.id);
+          if (!nextRecIds.has(prev.id) && !prev.purged) {
+            const tombstoned = {
+              ...prev,
+              deleted_at: prev.deleted_at || now,
+              purged: true,
+              media: [],
+              updated_at: now,
+              device_id: deviceId,
+            };
+            recordsStore.put(tombstoned);
+            outboxStore.add({
+              entity: STORES.records,
+              entity_id: tombstoned.id,
+              op: 'upsert',
+              queued_at: now,
+              attempts: 0,
+            });
           }
         }
 
@@ -432,10 +546,20 @@ export async function createRepo() {
           }
         }
 
-        // Remove unreferenced or orphaned media blobs (deleted photos/audio or hard-deleted records)
+        // Remove unreferenced or orphaned media blobs (and queue remote Storage delete)
         for (const prev of existingMedia) {
           if (!referencedMediaIds.has(prev.id)) {
             mediaStore.delete(prev.id);
+            if (prev.remote_path) {
+              outboxStore.add({
+                entity: STORES.media,
+                entity_id: prev.id,
+                op: 'delete_media',
+                remote_path: prev.remote_path,
+                queued_at: now,
+                attempts: 0,
+              });
+            }
           }
         }
 
@@ -489,11 +613,11 @@ export async function createRepo() {
     listRecords: (jobId) =>
       tx(db, [STORES.records], 'readonly', (t) =>
         reqP(t.objectStore(STORES.records).index('job_id').getAll(jobId))
-      ).then((rows) => rows.filter((r) => !r.deleted_at)),
+      ).then((rows) => rows.filter((r) => !r.deleted_at && !r.purged)),
     listTrash: () =>
       tx(db, [STORES.records], 'readonly', (t) =>
         reqP(t.objectStore(STORES.records).getAll())
-      ).then((rows) => rows.filter((r) => Boolean(r.deleted_at))),
+      ).then((rows) => rows.filter((r) => Boolean(r.deleted_at) && !r.purged)),
 
     putJob: (job) => put(STORES.jobs, job),
     putRecord: (record) => put(STORES.records, record),
@@ -504,8 +628,11 @@ export async function createRepo() {
     getMedia: (id) =>
       tx(db, [STORES.media], 'readonly', (t) => reqP(t.objectStore(STORES.media).get(id))),
     markMediaUploaded,
+    saveDownloadedMedia,
 
     saveReportVersion,
+    attachReportPdf,
+    listPendingPdfReports,
     listReports: (jobId) =>
       tx(db, [STORES.reports], 'readonly', (t) =>
         jobId
@@ -521,22 +648,49 @@ export async function createRepo() {
       tx(db, [STORES.outbox], 'readonly', (t) =>
         reqP(t.objectStore(STORES.outbox).getAll(undefined, limit))
       ),
-    countOutbox: () =>
-      tx(db, [STORES.outbox], 'readonly', (t) => reqP(t.objectStore(STORES.outbox).count())),
+    peekReadyOutbox: async (limit = 100, nowMs = Date.now(), maxAttempts = MAX_OUTBOX_ATTEMPTS) => {
+      const all = await tx(db, [STORES.outbox], 'readonly', (t) =>
+        reqP(t.objectStore(STORES.outbox).getAll())
+      );
+      const ready = [];
+      for (const op of all) {
+        if (isOutboxOpReady(op, nowMs, maxAttempts)) {
+          ready.push(op);
+          if (ready.length >= limit) break;
+        }
+      }
+      return ready;
+    },
+    countOutbox: async () => {
+      const all = await tx(db, [STORES.outbox], 'readonly', (t) =>
+        reqP(t.objectStore(STORES.outbox).getAll())
+      );
+      return all.filter((op) => !op.quarantined).length;
+    },
+    countQuarantined: async () => {
+      const all = await tx(db, [STORES.outbox], 'readonly', (t) =>
+        reqP(t.objectStore(STORES.outbox).getAll())
+      );
+      return all.filter((op) => Boolean(op.quarantined)).length;
+    },
     ackOutbox: (seqs) =>
       tx(db, [STORES.outbox], 'readwrite', (t) => {
         for (const s of seqs) t.objectStore(STORES.outbox).delete(s);
       }),
-    bumpOutboxAttempts: (seqs) =>
+    bumpOutboxAttempts: (seqs, lastError = null, maxAttempts = MAX_OUTBOX_ATTEMPTS) =>
       tx(db, [STORES.outbox], 'readwrite', async (t) => {
         const store = t.objectStore(STORES.outbox);
+        const now = new Date().toISOString();
         for (const s of seqs) {
           const item = await reqP(store.get(s));
           if (item) {
+            const nextAttempts = (item.attempts || 0) + 1;
             store.put({
               ...item,
-              attempts: (item.attempts || 0) + 1,
-              last_attempt_at: new Date().toISOString(),
+              attempts: nextAttempts,
+              last_attempt_at: now,
+              last_error: lastError ? String(lastError) : item.last_error || null,
+              quarantined: nextAttempts >= maxAttempts,
             });
           }
         }
@@ -546,7 +700,8 @@ export async function createRepo() {
 
     /**
      * Apply rows pulled from the server WITHOUT enqueuing them again.
-     * Skips overwriting any row whose local copy has a newer pending outbox op.
+     * Skips overwriting any row whose local copy has a newer pending outbox op,
+     * and preserves local `purged` tombstones against stale/equal remote rows.
      */
     applyRemote: async (entity, rows, resolve) => {
       await tx(db, [entity, STORES.outbox], 'readwrite', async (t) => {
@@ -554,7 +709,7 @@ export async function createRepo() {
         const outbox = await reqP(t.objectStore(STORES.outbox).getAll());
         const pendingById = new Map();
         for (const op of outbox) {
-          if (op.entity === entity) {
+          if (op.entity === entity && !op.quarantined) {
             const prev = pendingById.get(op.entity_id);
             if (!prev || op.queued_at > prev) pendingById.set(op.entity_id, op.queued_at);
           }
@@ -563,6 +718,7 @@ export async function createRepo() {
           const pendingAt = pendingById.get(remote.id);
           if (pendingAt && pendingAt > (remote.updated_at || '')) continue;
           const local = await reqP(store.get(remote.id));
+          if (local?.purged && (remote.updated_at || '') <= (local.updated_at || '')) continue;
           const winner = local ? resolve(local, remote) : remote;
           if (winner === remote) {
             store.put(remote);

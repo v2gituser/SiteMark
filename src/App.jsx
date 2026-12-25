@@ -389,6 +389,29 @@ export default function App() {
     const engine = createSyncEngine({
       repo: repoRef.current,
       adapter: createSupabaseAdapter(),
+      onRetryPendingPdf: async () => {
+        if (!repoRef.current?.listPendingPdfReports) return;
+        const pendingReports = await repoRef.current.listPendingPdfReports();
+        for (const rep of pendingReports) {
+          try {
+            const jobRecords = stateRef.current.records.filter(
+              (r) => r.job_id === rep.job_id
+            );
+            const pdfBytes = await buildWorkLogPdf({
+              job: rep.log?.job || stateRef.current.jobs.find((j) => j.id === rep.job_id),
+              records: jobRecords,
+              log: rep.log,
+              lang: rep.lang || lang,
+              watermark: rep.watermark ?? stateRef.current.watermark,
+            });
+            const pdfBlob = new Blob([pdfBytes], { type: 'application/pdf' });
+            const hash = await sha256Hex(pdfBytes);
+            await repoRef.current.attachReportPdf(rep.id, pdfBlob, hash);
+          } catch (_) {
+            // keep pdf_pending for next retry tick
+          }
+        }
+      },
       onStatus: async (status) => {
         setSyncStatus(status);
         if (status.state === 'idle' && status.pulled > 0 && repoRef.current) {
@@ -870,13 +893,18 @@ export default function App() {
           })
           .catch((err) => {
             showToast(`${t('pdfErrorMsg')}: ${err?.message || ''}`, { variant: 'error' });
+            // Defer cloud sync until PDF generation succeeds so we never upload a null-PDF version
             repoRef.current
               ?.saveReportVersion({
                 job_id: nextLog.job_id,
                 org_id: orgId,
                 log: nextLog,
+                pdf_blob: null,
+                deferSync: true,
+                pdf_pending: true,
+                lang,
+                watermark: state.watermark,
               })
-              .then(() => syncEngineRef.current?.syncOnce())
               .catch(() => {});
           });
       }

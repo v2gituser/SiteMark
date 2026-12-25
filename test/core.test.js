@@ -8,7 +8,7 @@ import { generateWorkLog } from '../src/lib/extraction.js';
 import { workLogToMarkdown } from '../src/lib/markdown.js';
 import { validateWebhookUrl } from '../src/lib/integrations/enterpriseAdapters.js';
 import { validateBackup, mergeBackup } from '../src/lib/backup.js';
-import { createRepo } from '../src/lib/db/repo.js';
+import { createRepo, MAX_OUTBOX_ATTEMPTS } from '../src/lib/db/repo.js';
 import { createSyncEngine, resolveConflict } from '../src/lib/sync/syncEngine.js';
 import { buildWorkLogPdf } from '../src/lib/pdf/pdfReport.js';
 import { workLogToCsv } from '../src/lib/worksheet.js';
@@ -377,4 +377,204 @@ test('executeAgentTool returns cloned results so callers cannot mutate live stat
   assert.equal(out.mutated, false);
   out.result.entries[0].text = 'tampered';
   assert.equal(state.records[0].text, 'original');
+});
+
+test('Batch 3 (#1, #3): hard-delete tombstones purged records, propagates media remote_path, deletes remote media, and downloads pulled media', async () => {
+  const repo = await createRepo();
+  const clearAllOutbox = async () => {
+    const ops = await repo.peekOutbox(500);
+    if (ops.length) await repo.ackOutbox(ops.map((o) => o.seq));
+  };
+  await clearAllOutbox();
+
+  const img = `data:image/jpeg;base64,${Buffer.from('PHOTO-BYTES-1234').toString('base64')}`;
+  await repo.saveSnapshot({
+    jobs: [{ id: 'job-b3-1', date: '2026-12-25', customer: 'B3', site: 'S1', job_number: '', equipment: {} }],
+    records: [
+      {
+        id: 'rec-b3-1',
+        job_id: 'job-b3-1',
+        source_id: 'rec-b3-1',
+        time: '2026-12-25T10:00:00Z',
+        text: 'has photo',
+        tags: [],
+        image: img,
+        audio: null,
+      },
+    ],
+    trash: [],
+    currentJobId: 'job-b3-1',
+    log: null,
+    watermark: null,
+  });
+
+  // Mark media uploaded -> must propagate remote_path into parent record.media and enqueue record sync
+  await repo.markMediaUploaded('med-img-rec-b3-1', 'uid-1/rec-b3-1/med-img-rec-b3-1.jpg');
+  const recAfterUpload = await repo.getRow('records', 'rec-b3-1');
+  assert.equal(recAfterUpload.media[0].path, 'uid-1/rec-b3-1/med-img-rec-b3-1.jpg');
+
+  // Hard-delete record -> must tombstone with purged:true (hidden from UI) and queue delete_media op
+  await clearAllOutbox();
+  await repo.saveSnapshot({
+    jobs: [{ id: 'job-b3-1', date: '2026-12-25', customer: 'B3', site: 'S1', job_number: '', equipment: {} }],
+    records: [],
+    trash: [],
+    currentJobId: 'job-b3-1',
+    log: null,
+    watermark: null,
+  });
+
+  const snap = await repo.loadSnapshot();
+  assert.ok(!snap.records.some((r) => r.id === 'rec-b3-1'));
+  assert.ok(!snap.trash.some((r) => r.id === 'rec-b3-1'));
+
+  const tombstoned = await repo.getRow('records', 'rec-b3-1');
+  assert.equal(tombstoned.purged, true);
+  assert.ok(tombstoned.deleted_at);
+
+  const ops = await repo.peekOutbox(100);
+  assert.ok(ops.some((o) => o.entity === 'records' && o.entity_id === 'rec-b3-1'));
+  assert.ok(
+    ops.some(
+      (o) =>
+        o.entity === 'media' &&
+        o.op === 'delete_media' &&
+        o.remote_path === 'uid-1/rec-b3-1/med-img-rec-b3-1.jpg'
+    )
+  );
+
+  // Sync engine executes deleteMedia AND downloads media blobs for pulled remote records
+  const deletedRemote = [];
+  const downloadedRemote = [];
+  let pulledOnce = false;
+  const pulledImgBlob = new Blob([Buffer.from('REMOTE-IMG')], { type: 'image/jpeg' });
+  const expectedRemoteDataUrl = `data:image/jpeg;base64,${Buffer.from('REMOTE-IMG').toString('base64')}`;
+
+  const adapter = {
+    async isReady() {
+      return true;
+    },
+    async pushRows() {},
+    async deleteMedia(path) {
+      deletedRemote.push(path);
+    },
+    async downloadMedia(path) {
+      downloadedRemote.push(path);
+      return pulledImgBlob;
+    },
+    async pullRows(entity, cursor) {
+      if (entity === 'records' && !pulledOnce) {
+        pulledOnce = true;
+        return {
+          rows: [
+            {
+              id: 'rec-b3-remote',
+              job_id: 'job-b3-1',
+              source_id: 'rec-b3-remote',
+              time: '2026-12-25T11:00:00Z',
+              text: 'from device B',
+              tags: [],
+              media: [{ id: 'med-img-rec-b3-remote', kind: 'image', path: 'uid-2/rec-b3-remote/photo.jpg' }],
+              updated_at: '2026-12-25T11:00:00Z',
+              deleted_at: null,
+              server_updated_at: '2026-12-25T11:00:01Z',
+            },
+          ],
+          cursor: { ts: '2026-12-25T11:00:01Z', id: 'rec-b3-remote' },
+        };
+      }
+      return { rows: [], cursor };
+    },
+  };
+
+  const engine = createSyncEngine({ repo, adapter });
+  await engine.syncOnce();
+
+  assert.deepEqual(deletedRemote, ['uid-1/rec-b3-1/med-img-rec-b3-1.jpg']);
+  assert.deepEqual(downloadedRemote, ['uid-2/rec-b3-remote/photo.jpg']);
+
+  const savedCursor = await repo.getMeta('pull_cursor:records');
+  assert.deepEqual(savedCursor, { ts: '2026-12-25T11:00:01Z', id: 'rec-b3-remote' });
+
+  const afterPull = await repo.loadSnapshot();
+  const remoteRec = afterPull.records.find((r) => r.id === 'rec-b3-remote');
+  assert.ok(remoteRec);
+  assert.equal(remoteRec.image, expectedRemoteDataUrl);
+});
+
+test('Batch 3 (#4): poisoned outbox row is isolated and quarantined without blocking healthy rows', async () => {
+  const repo = await createRepo();
+  const existing = await repo.peekOutbox(500);
+  if (existing.length) await repo.ackOutbox(existing.map((o) => o.seq));
+
+  await repo.saveSnapshot({
+    jobs: [
+      { id: 'job-b3-1', date: '2026-12-25', customer: 'B3', site: 'S1', job_number: '', equipment: {} },
+      { id: 'job-b3-good', date: '2026-12-25', customer: 'Good', site: 'S2', job_number: '', equipment: {} },
+      { id: 'job-b3-bad', date: '2026-12-25', customer: 'Bad', site: 'S3', job_number: '', equipment: {} },
+    ],
+    records: [],
+    trash: [],
+    currentJobId: 'job-b3-good',
+    log: null,
+    watermark: null,
+  });
+
+  const pushedIds = [];
+  const adapter = {
+    async isReady() {
+      return true;
+    },
+    async pushRows(entity, rows) {
+      if (entity === 'jobs' && rows.some((r) => r.id === 'job-b3-bad')) {
+        throw new Error('RLS violation for bad job');
+      }
+      for (const r of rows) pushedIds.push(r.id);
+    },
+    async pullRows(entity, cursor) {
+      return { rows: [], cursor };
+    },
+  };
+
+  let lastStatus = null;
+  const engine = createSyncEngine({ repo, adapter, onStatus: (s) => (lastStatus = s) });
+  await engine.syncOnce();
+
+  assert.ok(pushedIds.includes('job-b3-good'), 'Healthy job must sync despite poisoned sibling');
+  assert.equal(lastStatus?.state, 'error');
+
+  // Bump bad op to quarantine threshold and verify peekReadyOutbox skips it
+  const remaining = await repo.peekOutbox(100);
+  const badOp = remaining.find((o) => o.entity_id === 'job-b3-bad');
+  assert.ok(badOp);
+  for (let i = badOp.attempts; i < MAX_OUTBOX_ATTEMPTS; i++) {
+    await repo.bumpOutboxAttempts([badOp.seq], 'RLS violation for bad job');
+  }
+  assert.equal(await repo.countQuarantined(), 1);
+  assert.equal((await repo.peekReadyOutbox(100)).some((o) => o.seq === badOp.seq), false);
+});
+
+test('Batch 3 (#5): deferred pending-PDF report stays out of outbox until PDF attaches', async () => {
+  const repo = await createRepo();
+  const existing = await repo.peekOutbox(500);
+  if (existing.length) await repo.ackOutbox(existing.map((o) => o.seq));
+
+  const rep = await repo.saveReportVersion({
+    job_id: 'job-b3-1',
+    org_id: null,
+    log: { job_id: 'job-b3-1', confirmed_at: '2026-12-25T12:00:00Z', confirmed_by: 'Tech' },
+    pdf_blob: null,
+    deferSync: true,
+    pdf_pending: true,
+    lang: 'en',
+  });
+
+  assert.equal((await repo.peekOutbox(100)).length, 0, 'Pending PDF report must not enqueue null-PDF upload');
+  const pendingPdfs = await repo.listPendingPdfReports();
+  assert.ok(pendingPdfs.some((r) => r.id === rep.id));
+
+  await repo.attachReportPdf(rep.id, new Blob(['%PDF-1.7'], { type: 'application/pdf' }), 'abc123');
+  assert.equal((await repo.listPendingPdfReports()).some((r) => r.id === rep.id), false);
+  const queued = await repo.peekOutbox(100);
+  assert.ok(queued.some((o) => o.entity === 'reports' && o.entity_id === rep.id));
 });

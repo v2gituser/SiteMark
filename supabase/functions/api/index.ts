@@ -15,6 +15,19 @@ const MAX_ID_LEN = 128;
 const MAX_SHORT_TEXT = 256;
 const MAX_ENTRY_TEXT = 10_000;
 
+function parseCompositeCursor(raw: string | null) {
+  if (!raw) return null;
+  const idx = raw.lastIndexOf('|');
+  if (idx > 0 && idx < raw.length - 1) {
+    return { ts: raw.slice(0, idx), id: raw.slice(idx + 1) };
+  }
+  return { ts: raw, id: null };
+}
+
+function formatCompositeCursor(ts: string, id: string) {
+  return `${ts}|${id}`;
+}
+
 function validateClientId(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
   const val = String(raw ?? '').trim();
   if (!val || val.length > MAX_ID_LEN || !/^[A-Za-z0-9._:-]+$/.test(val)) {
@@ -61,15 +74,20 @@ Deno.serve(async (req) => {
         Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : DEFAULT_LIMIT),
         MAX_LIMIT
       );
-      const cursor = url.searchParams.get('cursor') || url.searchParams.get('since');
+      const cursor = parseCompositeCursor(url.searchParams.get('cursor') || url.searchParams.get('since'));
 
       let q = admin
         .from('reports')
         .select('id, job_id, version, confirmed_at, confirmed_by, review_status, pdf_sha256, created_at')
         .eq('org_id', auth.org_id)
         .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
         .limit(limit + 1);
-      if (cursor) q = q.gt('created_at', cursor);
+      if (cursor?.id) {
+        q = q.or(`created_at.gt.${cursor.ts},and(created_at.eq.${cursor.ts},id.gt.${cursor.id})`);
+      } else if (cursor?.ts) {
+        q = q.gt('created_at', cursor.ts);
+      }
 
       const { data, error } = await q;
       if (error) return json({ error: error.message }, 500);
@@ -77,7 +95,8 @@ Deno.serve(async (req) => {
       const rows = data ?? [];
       const has_more = rows.length > limit;
       const reports = has_more ? rows.slice(0, limit) : rows;
-      const next_cursor = reports.length ? reports[reports.length - 1].created_at : null;
+      const last = reports.length ? reports[reports.length - 1] : null;
+      const next_cursor = last ? formatCompositeCursor(last.created_at, last.id) : null;
       return json({ reports, next_cursor, has_more });
     }
 
@@ -107,7 +126,7 @@ Deno.serve(async (req) => {
     if (!hasScope(auth, 'jobs:read')) return json({ error: 'Missing scope: jobs:read' }, 403);
     const rawLimit = Number(url.searchParams.get('limit') || DEFAULT_LIMIT);
     const limit = Math.min(Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : DEFAULT_LIMIT), MAX_LIMIT);
-    const cursor = url.searchParams.get('cursor');
+    const cursor = parseCompositeCursor(url.searchParams.get('cursor'));
 
     let q = admin
       .from('jobs')
@@ -115,15 +134,25 @@ Deno.serve(async (req) => {
       .eq('org_id', auth.org_id)
       .is('deleted_at', null)
       .order('updated_at', { ascending: false })
+      .order('id', { ascending: false })
       .limit(limit + 1);
-    if (cursor) q = q.lt('updated_at', cursor);
+    if (cursor?.id) {
+      q = q.or(`updated_at.lt.${cursor.ts},and(updated_at.eq.${cursor.ts},id.lt.${cursor.id})`);
+    } else if (cursor?.ts) {
+      q = q.lt('updated_at', cursor.ts);
+    }
 
     const { data, error } = await q;
     if (error) return json({ error: error.message }, 500);
     const rows = data ?? [];
     const has_more = rows.length > limit;
     const jobs = has_more ? rows.slice(0, limit) : rows;
-    return json({ jobs, next_cursor: jobs.length ? jobs[jobs.length - 1].updated_at : null, has_more });
+    const last = jobs.length ? jobs[jobs.length - 1] : null;
+    return json({
+      jobs,
+      next_cursor: last ? formatCompositeCursor(last.updated_at, last.id) : null,
+      has_more,
+    });
   }
 
   if (resource === 'jobs' && req.method === 'POST') {

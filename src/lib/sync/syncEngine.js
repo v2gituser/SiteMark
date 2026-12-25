@@ -33,33 +33,78 @@ function isReadyForRetry(op, nowMs) {
   return nowMs - Date.parse(op.last_attempt_at) >= delay;
 }
 
-export function createSyncEngine({ repo, adapter, onStatus = () => {} }) {
+export function createSyncEngine({ repo, adapter, onStatus = () => {}, onRetryPendingPdf = null }) {
   let running = false;
   let timer = null;
 
   async function pushOutbox() {
     const nowMs = Date.now();
-    const batch = (await repo.peekOutbox(100)).filter((op) => isReadyForRetry(op, nowMs));
-    if (!batch.length) return 0;
+    const batch = repo.peekReadyOutbox
+      ? await repo.peekReadyOutbox(100, nowMs)
+      : (await repo.peekOutbox(100)).filter((op) => isReadyForRetry(op, nowMs));
+    let firstError = null;
 
     for (const entity of ENTITIES) {
       const ops = batch.filter((o) => o.entity === entity);
       if (!ops.length) continue;
-      const rows = (await Promise.all(ops.map((o) => repo.getRow(entity, o.entity_id)))).filter(
-        Boolean
-      );
+      const rowsBySeq = new Map();
+      const rows = [];
+      const missingSeqs = [];
+      for (const op of ops) {
+        const row = await repo.getRow(entity, op.entity_id);
+        if (row) {
+          rowsBySeq.set(op.seq, row);
+          rows.push(row);
+        } else {
+          missingSeqs.push(op.seq);
+        }
+      }
+      if (missingSeqs.length) {
+        await repo.ackOutbox(missingSeqs);
+      }
+      const liveOps = ops.filter((op) => rowsBySeq.has(op.seq));
+      if (!liveOps.length) continue;
+
       try {
-        if (rows.length) await adapter.pushRows(entity, rows);
-        await repo.ackOutbox(ops.map((o) => o.seq));
-      } catch (err) {
-        await repo.bumpOutboxAttempts?.(ops.map((o) => o.seq));
-        throw err;
+        await adapter.pushRows(entity, rows);
+        await repo.ackOutbox(liveOps.map((o) => o.seq));
+      } catch (batchErr) {
+        if (liveOps.length === 1) {
+          await repo.bumpOutboxAttempts?.([liveOps[0].seq], batchErr?.message);
+          firstError ||= batchErr;
+        } else {
+          // Isolate poisoned rows so healthy rows still sync
+          for (const op of liveOps) {
+            try {
+              await adapter.pushRows(entity, [rowsBySeq.get(op.seq)]);
+              await repo.ackOutbox([op.seq]);
+            } catch (rowErr) {
+              await repo.bumpOutboxAttempts?.([op.seq], rowErr?.message);
+              firstError ||= rowErr;
+            }
+          }
+        }
       }
     }
 
-    // Upload queued media blobs
+    // Upload or delete queued media blobs (per-item isolation)
     const mediaOps = batch.filter((o) => o.entity === 'media');
     for (const op of mediaOps) {
+      if (op.op === 'delete_media') {
+        if (!op.remote_path || !adapter.deleteMedia) {
+          await repo.ackOutbox([op.seq]);
+          continue;
+        }
+        try {
+          await adapter.deleteMedia(op.remote_path);
+          await repo.ackOutbox([op.seq]);
+        } catch (err) {
+          await repo.bumpOutboxAttempts?.([op.seq], err?.message);
+          firstError ||= err;
+        }
+        continue;
+      }
+
       const mediaRow = await repo.getMedia?.(op.entity_id);
       if (!mediaRow || !mediaRow.blob || mediaRow.uploaded_at) {
         await repo.ackOutbox([op.seq]);
@@ -70,8 +115,17 @@ export function createSyncEngine({ repo, adapter, onStatus = () => {} }) {
         await repo.markMediaUploaded?.(mediaRow.id, remotePath);
         await repo.ackOutbox([op.seq]);
       } catch (err) {
-        await repo.bumpOutboxAttempts?.([op.seq]);
-        throw err;
+        await repo.bumpOutboxAttempts?.([op.seq], err?.message);
+        firstError ||= err;
+      }
+    }
+
+    // Attempt to regenerate any confirmed reports whose PDF previously failed offline
+    if (onRetryPendingPdf && repo.listPendingPdfReports) {
+      try {
+        await onRetryPendingPdf();
+      } catch (_) {
+        // retry on next sync tick
       }
     }
 
@@ -83,19 +137,18 @@ export function createSyncEngine({ repo, adapter, onStatus = () => {} }) {
         await repo.ackOutbox([op.seq]);
         continue;
       }
-      if (!adapter.uploadReport) {
-        continue;
-      }
+      if (reportRow.pdf_pending) continue;
+      if (!adapter.uploadReport) continue;
       try {
         await adapter.uploadReport(reportRow);
         await repo.ackOutbox([op.seq]);
       } catch (err) {
-        await repo.bumpOutboxAttempts?.([op.seq]);
-        throw err;
+        await repo.bumpOutboxAttempts?.([op.seq], err?.message);
+        firstError ||= err;
       }
     }
 
-    return batch.length;
+    return { processed: batch.length, error: firstError };
   }
 
   async function pullAll() {
@@ -107,6 +160,22 @@ export function createSyncEngine({ repo, adapter, onStatus = () => {} }) {
         const { rows, cursor: next } = await adapter.pullRows(entity, cursor);
         if (!rows.length) break;
         await repo.applyRemote(entity, rows, resolveConflict);
+        if (entity === 'records' && adapter.downloadMedia && repo.saveDownloadedMedia) {
+          for (const rec of rows) {
+            if (rec.deleted_at || !Array.isArray(rec.media)) continue;
+            for (const ref of rec.media) {
+              if (!ref?.id || !ref?.path) continue;
+              const existing = await repo.getMedia?.(ref.id);
+              if (existing?.blob) continue;
+              try {
+                const blob = await adapter.downloadMedia(ref.path);
+                if (blob) await repo.saveDownloadedMedia(rec.id, ref, blob);
+              } catch (_) {
+                // ignore single-blob failure so record sync continues
+              }
+            }
+          }
+        }
         pulled += rows.length;
         cursor = next;
         await repo.setMeta(cursorKey, cursor);
@@ -122,13 +191,31 @@ export function createSyncEngine({ repo, adapter, onStatus = () => {} }) {
     running = true;
     onStatus({ state: 'syncing' });
     try {
-      await pushOutbox();
+      const pushRes = await pushOutbox();
       const pulled = await pullAll();
       const pending = (await repo.countOutbox?.()) ?? (await repo.peekOutbox(1)).length;
-      onStatus({ state: 'idle', pending, pulled, lastSyncedAt: new Date().toISOString() });
+      const quarantined = (await repo.countQuarantined?.()) ?? 0;
+      if (pushRes.error) {
+        onStatus({
+          state: 'error',
+          pending,
+          quarantined,
+          pulled,
+          error: pushRes.error.message,
+        });
+      } else {
+        onStatus({
+          state: 'idle',
+          pending,
+          quarantined,
+          pulled,
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
     } catch (err) {
       const pending = (await repo.countOutbox?.()) ?? 0;
-      onStatus({ state: 'error', pending, error: err.message });
+      const quarantined = (await repo.countQuarantined?.()) ?? 0;
+      onStatus({ state: 'error', pending, quarantined, error: err.message });
     } finally {
       running = false;
     }
