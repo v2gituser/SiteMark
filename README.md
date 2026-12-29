@@ -122,6 +122,7 @@ window.SiteMarkAgent.navigate('export');
 ```
 
 ## Next Steps / Backlog
+- Smart Work Log photo sizing & aspect-ratio normalization (`4:3` card previews, `1280px` adaptive downscaling, uniform PDF photo frames — see [`docs/ROADMAP-NEXT-STAGE.md`](docs/ROADMAP-NEXT-STAGE.md))
 - Pre-subset CJK font (~1.5 MB GB2312 + common symbols) to shrink Web/APK font payload
 - Rasterized PNG `192×192`, `512×512`, and `180×180` `apple-touch-icon` alongside `public/icon.svg`
 - Extract `usePersist`, `useSync`, and `useAiRefine` hooks from `src/App.jsx`
