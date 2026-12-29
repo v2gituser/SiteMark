@@ -4,6 +4,34 @@ import { Capacitor } from '@capacitor/core';
 import './index.css';
 import App from './App.jsx';
 
+// Apply saved theme & contrast before first paint to prevent a light/dark flash
+try {
+  const savedTheme = window.localStorage.getItem('sitemark-theme');
+  if (
+    savedTheme &&
+    [
+      'ocean',
+      'graphite',
+      'emerald',
+      'amber',
+      'indigo',
+      'crimson',
+      'sage',
+      'midnight',
+      'obsidian',
+      'forest',
+    ].includes(savedTheme)
+  ) {
+    document.documentElement.dataset.theme = savedTheme;
+  }
+  const savedContrast = window.localStorage.getItem('sitemark-contrast');
+  if (savedContrast === 'high') {
+    document.documentElement.dataset.contrast = 'high';
+  }
+} catch (_) {
+  // ignore restricted storage
+}
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <App />

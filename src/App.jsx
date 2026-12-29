@@ -14,11 +14,14 @@ import { generateWorkLog } from './lib/extraction.js';
 import { mergeBackup, replaceWithBackup } from './lib/backup.js';
 import { AGENT_TOOLS, executeAgentTool } from './lib/agentEngine.js';
 import { isAIRefinerConfigured, refineEntriesOnline } from './lib/aiRefiner.js';
-import { buildWorkLogPdf, sha256Hex } from './lib/pdf/pdfReport.js';
+import { buildWorkLogPdf, downloadPdf, sha256Hex, sharePdf } from './lib/pdf/pdfReport.js';
+import { compressImage } from './lib/media.js';
 import { createTranslator, getInitialLang, saveLang } from './lib/i18n.js';
 import { isNativePlatform, saveNativeFile } from './lib/native/platform.js';
+import HomeView from './components/HomeView.jsx';
 import JobsView from './components/JobsView.jsx';
 import WorkLogView from './components/WorkLogView.jsx';
+import GalleryView from './components/GalleryView.jsx';
 import ExportReportView from './components/ExportReportView.jsx';
 import PartEditorDialog from './components/PartEditorDialog.jsx';
 import NavDrawer from './components/NavDrawer.jsx';
@@ -27,6 +30,7 @@ import WorkLogEditorView from './components/WorkLogEditorView.jsx';
 import JobDetailsView from './components/JobDetailsView.jsx';
 import RecycleBinView from './components/RecycleBinView.jsx';
 import ConfirmDialog from './components/ConfirmDialog.jsx';
+import { BrandLockup } from './components/BrandMark.jsx';
 
 const AI_ENDPOINT_ENV = import.meta.env.VITE_AI_REFINE_ENDPOINT || '';
 const SUPABASE_URL_ENV = import.meta.env.VITE_SUPABASE_URL || '';
@@ -34,7 +38,19 @@ const SUPABASE_ANON_ENV = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 
 const CONTRAST_KEY = 'sitemark-contrast';
 const THEME_KEY = 'sitemark-theme';
-const VALID_THEMES = ['ocean', 'graphite', 'emerald', 'amber', 'midnight'];
+const VALID_THEMES = [
+  'ocean',
+  'graphite',
+  'emerald',
+  'amber',
+  'indigo',
+  'crimson',
+  'sage',
+  'midnight',
+  'obsidian',
+  'forest',
+];
+const DARK_THEMES = new Set(['midnight', 'obsidian', 'forest']);
 const PROFILES_KEY = 'sitemark-profiles';
 const ACTIVE_PROFILE_KEY = 'sitemark-active-profile';
 const OWNER_KEY = 'sitemark-owner';
@@ -133,18 +149,31 @@ export default function App() {
   const cloudConfigured = isCloudConfigured();
   const [session, setSession] = useState(null);
   const [syncStatus, setSyncStatus] = useState({ state: 'signed_out', pending: 0 });
-  const [view, setView] = useState('jobs');
+  const [view, setView] = useState('home');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [storageUnavailable, setStorageUnavailable] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [highlightedRecordId, setHighlightedRecordId] = useState(null);
   const [editingRecord, setEditingRecord] = useState(null);
+  const [editorInitialMode, setEditorInitialMode] = useState(null);
+  const [editorInitialPhoto, setEditorInitialPhoto] = useState(null);
   const [gpsEnabled, setGpsEnabled] = useState(false);
   const [editingPart, setEditingPart] = useState(null);
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [snackbar, setSnackbar] = useState(null);
+  const [pdfHistory, setPdfHistory] = useState([]);
   const snackbarTimerRef = useRef(null);
+
+  const refreshPdfHistory = useCallback(async () => {
+    if (!repoRef.current?.listReports) return;
+    try {
+      const rows = await repoRef.current.listReports();
+      setPdfHistory(rows);
+    } catch (_) {
+      // ignore
+    }
+  }, []);
 
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -262,7 +291,7 @@ export default function App() {
     // Sync Capacitor status bar icons when switching between light and dark themes
     if (isNativePlatform() && window.Capacitor?.Plugins?.SystemBars?.setStyle) {
       window.Capacitor.Plugins.SystemBars.setStyle({
-        style: theme === 'midnight' ? 'DARK' : 'LIGHT',
+        style: DARK_THEMES.has(theme) ? 'DARK' : 'LIGHT',
       }).catch(() => {});
     }
   }, [theme]);
@@ -296,8 +325,8 @@ export default function App() {
           setDrawerOpen(false);
         } else if (backInterceptorRef.current?.()) {
           return;
-        } else if (cur.view !== 'jobs') {
-          setView('jobs');
+        } else if (cur.view !== 'home') {
+          setView('home');
         } else {
           CapApp.exitApp();
         }
@@ -346,6 +375,12 @@ export default function App() {
           ...loaded,
           currentJobId: picked?.id || null,
         });
+        repo
+          .listReports()
+          .then((rows) => {
+            if (active) setPdfHistory(rows);
+          })
+          .catch(() => {});
       })
       .catch((err) => {
         if (!active) return;
@@ -476,8 +511,10 @@ export default function App() {
   // Claude in Chrome, AutoGPT browser plugins) operate SiteMark directly.
   useEffect(() => {
     const validViews = new Set([
+      'home',
       'jobs',
       'worklog',
+      'gallery',
       'jobDetails',
       'export',
       'trash',
@@ -620,6 +657,31 @@ export default function App() {
     setView('worklog');
   };
 
+  const handleSwitchJobOnHome = (jobId) => {
+    const found = state.jobs.find((j) => j.id === jobId);
+    if (!found) return;
+    persist({
+      ...state,
+      currentJobId: jobId,
+      log: state.log?.job_id === jobId ? state.log : null,
+    });
+    const title =
+      [found.customer, found.site, equipmentLabel(found.equipment)]
+        .filter(Boolean)
+        .join(' · ') || found.date;
+    showToast(t('launcherSwitchedJobToast', { title }), { variant: 'info', duration: 2200 });
+  };
+
+  const handleSelectProfileFromHome = (id) => {
+    const found = profiles.find((p) => p.id === id);
+    if (!found) return;
+    handleSelectProfile(id);
+    showToast(t('launcherSwitchedProfileToast', { name: found.name }), {
+      variant: 'info',
+      duration: 2200,
+    });
+  };
+
   const handleSelectJob = (jobId) => {
     persist({
       ...state,
@@ -698,6 +760,8 @@ export default function App() {
       });
       if (ok) {
         setEditingRecord(null);
+        setEditorInitialMode(null);
+        setEditorInitialPhoto(null);
         setView('worklog');
         navigator.vibrate?.(30);
         showToast(isOnline ? t('savedLocallyToast') : t('savedOfflineToast'), {
@@ -736,6 +800,8 @@ export default function App() {
     });
     if (ok) {
       setEditingRecord(null);
+      setEditorInitialMode(null);
+      setEditorInitialPhoto(null);
       setView('worklog');
       navigator.vibrate?.(30);
       showToast(isOnline ? t('savedLocallyToast') : t('savedOfflineToast'), {
@@ -745,14 +811,20 @@ export default function App() {
     return ok;
   };
 
-  const handleNewEntry = () => {
+  const handleNewEntry = (opts = null) => {
+    const mode = typeof opts === 'string' ? opts : opts?.mode || null;
+    const photoFile = typeof opts === 'object' && opts !== null ? opts.photoFile || null : null;
     setEditingRecord(null);
+    setEditorInitialMode(mode);
+    setEditorInitialPhoto(photoFile);
     setView('editor');
   };
 
   const handleEditRecord = (recordId) => {
     const rec = state.records.find((r) => r.id === recordId);
     if (!rec) return;
+    setEditorInitialMode(null);
+    setEditorInitialPhoto(null);
     setEditingRecord(rec);
     setView('editor');
   };
@@ -851,6 +923,115 @@ export default function App() {
     persist({ ...state, log });
   };
 
+  const handleRecordPdfExport = useCallback(
+    async ({ job, filename, bytes, entryCount = 0 }) => {
+      try {
+        if (!repoRef.current) {
+          repoRef.current = await createRepo();
+        }
+        const pdfBlob = new Blob([bytes], { type: 'application/pdf' });
+        const jobTitle = job
+          ? [job.date, job.customer, job.site, equipmentLabel(job.equipment)]
+              .filter(Boolean)
+              .join(' · ') || job.date
+          : '';
+        await repoRef.current.saveLocalPdfLog({
+          job_id: job?.id || null,
+          job_title: jobTitle,
+          filename,
+          pdf_blob: pdfBlob,
+          entry_count: entryCount,
+        });
+        await refreshPdfHistory();
+      } catch (_) {
+        // non-fatal history log
+      }
+    },
+    [refreshPdfHistory]
+  );
+
+  const handleDownloadHistoryPdf = async (item) => {
+    if (!item?.pdf_blob) return;
+    const bytes = new Uint8Array(await item.pdf_blob.arrayBuffer());
+    await downloadPdf(bytes, item.filename || 'sitemark-report.pdf');
+  };
+
+  const handleShareHistoryPdf = async (item) => {
+    if (!item?.pdf_blob) return;
+    const bytes = new Uint8Array(await item.pdf_blob.arrayBuffer());
+    await sharePdf(bytes, item.filename || 'sitemark-report.pdf');
+  };
+
+  const handleDeleteHistoryPdf = async (id) => {
+    if (!repoRef.current?.deleteLocalPdfLog) return;
+    await repoRef.current.deleteLocalPdfLog(id);
+    await refreshPdfHistory();
+  };
+
+  const handleImportGalleryPhotos = async (files) => {
+    if (!files?.length) return;
+    if (files.length === 1) {
+      handleNewEntry({ mode: 'photo', photoFile: files[0] });
+      return;
+    }
+    let job = currentJob || state.jobs.find((j) => j.date === localDate());
+    let jobs = state.jobs;
+    if (!job) {
+      job = {
+        id: makeId(),
+        date: localDate(),
+        created: new Date().toISOString(),
+        org_id: activeOrgId || null,
+        customer: '',
+        site: '',
+        job_number: '',
+        equipment: { id: '', name: '', brand: '', model: '', serial: '' },
+      };
+      jobs = [...jobs, job];
+    }
+    const createdRecords = [];
+    for (const file of files) {
+      try {
+        const image = await compressImage(file, lang);
+        if (!image) continue;
+        createdRecords.push({
+          id: makeId(),
+          source_id: `src-${makeId()}`,
+          job_id: job.id,
+          org_id: job.org_id || activeOrgId || null,
+          customer: job.customer,
+          site: job.site,
+          equipment_id: job.equipment?.id || '',
+          equipment: { ...(job.equipment || {}) },
+          time: new Date().toISOString(),
+          text: '',
+          image,
+          audio: null,
+          gps: null,
+          tags: [],
+          watermark_enabled: Boolean(state.watermark?.enabled ?? true),
+          watermark_text: state.watermark?.customText || '',
+          ai_status: 'local',
+        });
+      } catch (err) {
+        showToast(err.message || t('saveFailed'), { variant: 'error' });
+      }
+    }
+    if (!createdRecords.length) return;
+    const ok = await persist({
+      ...state,
+      jobs,
+      records: [...state.records, ...createdRecords],
+      currentJobId: job.id,
+      log: null,
+    });
+    if (ok) {
+      showToast(t('galleryImportedToast', { count: createdRecords.length }), {
+        variant: 'success',
+      });
+    }
+  };
+
   const handleConfirm = async (confirmedBy) => {
     if (!state.log || state.log.needs_confirmation.length || pending || storageUnavailable) {
       return;
@@ -889,6 +1070,7 @@ export default function App() {
               pdf_blob: pdfBlob,
               sha256: hash,
             });
+            await refreshPdfHistory();
             syncEngineRef.current?.syncOnce();
           })
           .catch((err) => {
@@ -1179,6 +1361,15 @@ export default function App() {
       </svg>,
     ],
     [
+      'gallery',
+      t('tabGallery'),
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="3" />
+        <circle cx="8.5" cy="8.5" r="1.5" />
+        <polyline points="21 15 16 10 5 21" />
+      </svg>,
+    ],
+    [
       'export',
       t('tabExport'),
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1187,12 +1378,60 @@ export default function App() {
     ],
   ];
 
+  const bottomTabs = [
+    [
+      'home',
+      t('navHome'),
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z" />
+      </svg>,
+    ],
+    [
+      'jobs',
+      t('tabJobsShort'),
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+      </svg>,
+    ],
+    [
+      'worklog',
+      t('tabWorkLogShort'),
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="3" width="7" height="7" rx="1.5" />
+        <rect x="14" y="3" width="7" height="7" rx="1.5" />
+        <rect x="3" y="14" width="7" height="7" rx="1.5" />
+        <rect x="14" y="14" width="7" height="7" rx="1.5" />
+      </svg>,
+    ],
+    [
+      'gallery',
+      t('tabGalleryShort'),
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="3" />
+        <circle cx="8.5" cy="8.5" r="1.5" />
+        <polyline points="21 15 16 10 5 21" />
+      </svg>,
+    ],
+    [
+      'export',
+      t('tabExportShort'),
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+      </svg>,
+    ],
+  ];
+
+  const activeProfile =
+    profiles.find((p) => p.id === activeProfileId) || profiles[0] || null;
+
   // Dedicated full-screen Editor hides global Top App Bar and Bottom Nav
   if (view === 'editor') {
     return (
       <>
         <WorkLogEditorView
           initialRecord={editingRecord}
+          initialMode={editorInitialMode}
+          initialPhotoFile={editorInitialPhoto}
           currentJob={currentJob}
           watermark={state.watermark}
           lang={lang}
@@ -1203,6 +1442,8 @@ export default function App() {
           onRequestConfirm={setConfirmDialog}
           onCancel={() => {
             setEditingRecord(null);
+            setEditorInitialMode(null);
+            setEditorInitialPhoto(null);
             setView('worklog');
           }}
         />
@@ -1215,31 +1456,67 @@ export default function App() {
     );
   }
 
+  const isHome = view === 'home';
+
+  const activeViewTitle =
+    view === 'jobs'
+      ? t('tabJobs')
+      : view === 'worklog'
+        ? t('tabWorkLog')
+        : view === 'gallery'
+          ? t('tabGallery')
+          : view === 'export'
+            ? t('tabExport')
+            : view === 'settings'
+              ? t('settingsTitle')
+              : view === 'trash'
+                ? t('recycleBinTitle')
+                : view === 'jobDetails'
+                  ? t('jobDetailsTitle')
+                  : t('appTitle');
+
+  const topStatusText = syncChipLabel || (isOnline ? t('online') : t('offline'));
+
   return (
     <>
-      <header className="top-app-bar">
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={t('menuLabel')}
-          onClick={() => setDrawerOpen(true)}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 6h16M4 12h16M4 18h16" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          className="header-title-btn"
-          onClick={() => setView('jobs')}
-        >
-          <h1>{t('appTitle')}</h1>
-          <div className="header-sub">{currentJobSubtitle}</div>
-        </button>
-        <div className={`net-pill${isOnline ? '' : ' offline'}`} role="status">
-          {syncChipLabel || (isOnline ? t('online') : t('offline'))}
-        </div>
-      </header>
+      {!isHome && (
+        <header className="top-app-bar">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={t('menuLabel')}
+            onClick={() => setDrawerOpen(true)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
+          <div className="header-context">
+            <h1 className="header-page-title">{activeViewTitle}</h1>
+            <div className="header-meta-line" role="status">
+              <span
+                className={`header-status-dot${isOnline ? '' : ' is-offline'}`}
+                aria-hidden="true"
+              />
+              <span className="header-status-text">{topStatusText}</span>
+              {currentJobSubtitle ? (
+                <>
+                  <span className="header-meta-sep" aria-hidden="true">·</span>
+                  <span className="header-job-sub">{currentJobSubtitle}</span>
+                </>
+              ) : null}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="header-brand-btn"
+            aria-label={t('navHome')}
+            onClick={() => setView('home')}
+          >
+            <BrandLockup size={26} compact />
+          </button>
+        </header>
+      )}
 
       <NavDrawer
         open={drawerOpen}
@@ -1251,7 +1528,7 @@ export default function App() {
         onClose={() => setDrawerOpen(false)}
       />
 
-      <main>
+      <main className={isHome ? 'home-stage' : undefined}>
         {(pending || storageUnavailable) && (
           <div className="storage-banner" role="alert" aria-live="polite">
             <div className="error">
@@ -1264,6 +1541,32 @@ export default function App() {
           </div>
         )}
 
+        {view === 'home' && (
+          <HomeView
+            jobs={state.jobs}
+            records={state.records}
+            log={state.log}
+            currentJobId={currentJob?.id || null}
+            profiles={profiles}
+            activeProfile={activeProfile}
+            lang={lang}
+            isOnline={isOnline}
+            syncLabel={syncChipLabel}
+            onOpenMenu={() => setDrawerOpen(true)}
+            onSelectProfile={handleSelectProfileFromHome}
+            onSwitchJob={handleSwitchJobOnHome}
+            onNewJob={handleNewJob}
+            onNewEntry={handleNewEntry}
+            onStartWorkLog={handleStartWorkLog}
+            onOpenJobs={() => setView('jobs')}
+            onOpenGallery={() => setView('gallery')}
+            onOpenExport={() => setView('export')}
+            onOpenSettings={() => setView('settings')}
+            onLoadSample={handleLoadSample}
+            onSwitchLang={() => handleSelectLang(lang === 'zh' ? 'en' : 'zh')}
+          />
+        )}
+
         {view === 'jobs' && (
           <JobsView
             jobs={state.jobs}
@@ -1274,6 +1577,7 @@ export default function App() {
             onNewJob={handleNewJob}
             onStartWorkLog={handleStartWorkLog}
             onLoadSample={handleLoadSample}
+            onSwitchLang={() => handleSelectLang(lang === 'zh' ? 'en' : 'zh')}
           />
         )}
 
@@ -1289,6 +1593,21 @@ export default function App() {
             onNewEntry={handleNewEntry}
             onEditRecord={handleEditRecord}
             onOpenJobDetails={() => setView('jobDetails')}
+            onRecordPdfExport={handleRecordPdfExport}
+          />
+        )}
+
+        {view === 'gallery' && (
+          <GalleryView
+            jobs={state.jobs}
+            records={state.records}
+            currentJob={currentJob}
+            watermark={state.watermark}
+            lang={lang}
+            onSnapPhoto={(file) => handleNewEntry({ mode: 'photo', photoFile: file })}
+            onImportPhotos={handleImportGalleryPhotos}
+            onEditRecord={handleEditRecord}
+            onRegisterBackHandler={registerBackHandler}
           />
         )}
 
@@ -1325,6 +1644,11 @@ export default function App() {
             onShare={handleShare}
             onRegisterBackHandler={registerBackHandler}
             onChangeWatermark={handleChangeWatermark}
+            pdfHistory={pdfHistory}
+            onRecordPdfExport={handleRecordPdfExport}
+            onDownloadHistoryPdf={handleDownloadHistoryPdf}
+            onShareHistoryPdf={handleShareHistoryPdf}
+            onDeleteHistoryPdf={handleDeleteHistoryPdf}
           />
         )}
 
@@ -1402,19 +1726,21 @@ export default function App() {
         </div>
       )}
 
-      <nav className="bottom" aria-label={t('appTitle')}>
-        {tabs.map(([key, label, icon]) => (
-          <button
-            key={key}
-            type="button"
-            aria-current={view === key ? 'page' : undefined}
-            onClick={() => setView(key)}
-          >
-            <span className="nav-pill">{icon}</span>
-            <span className="nav-label">{label}</span>
-          </button>
-        ))}
-      </nav>
+      {!isHome && (
+        <nav className="bottom" aria-label={t('appTitle')}>
+          {bottomTabs.map(([key, label, icon]) => (
+            <button
+              key={key}
+              type="button"
+              aria-current={view === key ? 'page' : undefined}
+              onClick={() => setView(key)}
+            >
+              <span className="nav-pill">{icon}</span>
+              <span className="nav-label">{label}</span>
+            </button>
+          ))}
+        </nav>
+      )}
     </>
   );
 }

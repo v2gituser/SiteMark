@@ -54,8 +54,14 @@ export default function ExportReportView({
   onShare,
   onChangeWatermark,
   onRegisterBackHandler,
+  pdfHistory = [],
+  onRecordPdfExport,
+  onDownloadHistoryPdf,
+  onShareHistoryPdf,
+  onDeleteHistoryPdf,
 }) {
   const t = createTranslator(lang);
+  const [pdfScope, setPdfScope] = useState('current'); // 'current' | 'all'
   const [editingIndex, setEditingIndex] = useState(null);
   const [editUnit, setEditUnit] = useState('');
   const [editQty, setEditQty] = useState('');
@@ -295,6 +301,14 @@ export default function ExportReportView({
       } else {
         await downloadPdf(bytes, filename);
       }
+      if (onRecordPdfExport) {
+        onRecordPdfExport({
+          job: log?.job || currentJob,
+          filename,
+          bytes,
+          entryCount: jobRecords.length,
+        });
+      }
       setExportNotice(t('pdfGeneratedMsg'));
       setExportSheetOpen(false);
     } catch (err) {
@@ -405,6 +419,107 @@ export default function ExportReportView({
             {exportError}
           </div>
         )}
+      </section>
+
+      <section className="card no-print pdf-history-card">
+        <div className="pdf-history-head">
+          <h3>{t('pdfHistoryTitle')}</h3>
+          {pdfHistory.length > 0 && currentJob && (
+            <div className="wl-filter-pills">
+              <button
+                type="button"
+                className={`wl-filter-pill${pdfScope === 'current' ? ' is-active' : ''}`}
+                onClick={() => setPdfScope('current')}
+              >
+                {t('pdfScopeCurrentJob')}
+              </button>
+              <button
+                type="button"
+                className={`wl-filter-pill${pdfScope === 'all' ? ' is-active' : ''}`}
+                onClick={() => setPdfScope('all')}
+              >
+                {t('pdfScopeAllJobs')}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {(() => {
+          const visiblePdfs =
+            pdfScope === 'current' && currentJob
+              ? pdfHistory.filter((item) => item.job_id === currentJob.id)
+              : pdfHistory;
+          if (visiblePdfs.length === 0) {
+            return <p className="pdf-history-empty">{t('pdfHistoryEmpty')}</p>;
+          }
+          return (
+            <div className="pdf-history-list">
+              {visiblePdfs.map((item) => {
+                const isConfirmedVer = !item.local_only && item.version;
+                const sizeBytes = item.size_bytes || item.pdf_blob?.size || 0;
+                const sizeKb = sizeBytes > 0 ? `${Math.max(1, Math.round(sizeBytes / 1024))} KB` : '';
+                const labelName =
+                  item.filename ||
+                  (isConfirmedVer
+                    ? `sitemark-v${item.version}.pdf`
+                    : 'sitemark-worklog.pdf');
+                const subParts = [
+                  dateTimeLabel(item.created_at || item.confirmed_at, lang),
+                  item.job_title,
+                  sizeKb,
+                ].filter(Boolean);
+
+                return (
+                  <div key={item.id} className="pdf-history-row">
+                    <div className="pdf-history-main">
+                      <div className="pdf-history-title-line">
+                        <strong className="pdf-history-filename">{labelName}</strong>
+                        <span
+                          className={`pdf-kind-badge${
+                            isConfirmedVer ? ' is-confirmed' : ''
+                          }`}
+                        >
+                          {isConfirmedVer
+                            ? t('pdfBadgeConfirmed', { version: item.version })
+                            : t('pdfBadgeWorkLog')}
+                        </span>
+                      </div>
+                      <span className="pdf-history-meta">{subParts.join(' · ')}</span>
+                    </div>
+
+                    {item.pdf_blob && (
+                      <div className="pdf-history-actions">
+                        <button
+                          type="button"
+                          className="secondary pdf-mini-btn"
+                          onClick={() => onDownloadHistoryPdf?.(item)}
+                        >
+                          {t('pdfRedownloadBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary pdf-mini-btn"
+                          onClick={() => onShareHistoryPdf?.(item)}
+                        >
+                          {t('pdfShareSmallBtn')}
+                        </button>
+                        {item.local_only && onDeleteHistoryPdf && (
+                          <button
+                            type="button"
+                            className="danger pdf-mini-btn"
+                            onClick={() => onDeleteHistoryPdf(item.id)}
+                          >
+                            {t('pdfDeleteHistoryBtn')}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
       </section>
 
       {!log ? (

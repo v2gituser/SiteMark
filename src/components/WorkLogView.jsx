@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { equipmentLabel, localDate } from '../lib/format.js';
 import { createTranslator } from '../lib/i18n.js';
 import { buildWorkLogPdf, downloadPdf } from '../lib/pdf/pdfReport.js';
@@ -27,6 +27,7 @@ export default function WorkLogView({
   onNewEntry,
   onEditRecord,
   onOpenJobDetails,
+  onRecordPdfExport,
 }) {
   const t = createTranslator(lang);
   const wmSettings = sanitizeWatermark(watermark);
@@ -34,6 +35,16 @@ export default function WorkLogView({
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfNotice, setPdfNotice] = useState('');
   const [pdfError, setPdfError] = useState('');
+  const [mediaFilter, setMediaFilter] = useState('all'); // 'all' | 'photo' | 'voice'
+  const quickPhotoRef = useRef(null);
+
+  const handleQuickPhotoPicked = (e) => {
+    const file = e.target.files?.[0] || null;
+    e.target.value = '';
+    if (file && onNewEntry) {
+      onNewEntry({ mode: 'photo', photoFile: file });
+    }
+  };
 
   useEffect(() => {
     setIncludePdfWatermark(wmSettings.enabled);
@@ -69,7 +80,16 @@ export default function WorkLogView({
         includeWatermark: includePdfWatermark,
       });
       const slug = (currentJob?.date || 'work-log').replace(/[^\w-]+/g, '-');
-      downloadPdf(bytes, `sitemark-worklog-${slug}.pdf`);
+      const filename = `sitemark-worklog-${slug}.pdf`;
+      downloadPdf(bytes, filename);
+      if (onRecordPdfExport) {
+        onRecordPdfExport({
+          job: currentJob,
+          filename,
+          bytes,
+          entryCount: records.length,
+        });
+      }
       setPdfNotice(t('pdfGeneratedMsg'));
     } catch (err) {
       setPdfError(`${t('pdfErrorMsg')}: ${err.message}`);
@@ -85,6 +105,12 @@ export default function WorkLogView({
   }, [highlightedRecordId]);
 
   const sorted = records.slice().sort((a, b) => b.time.localeCompare(a.time));
+  const filteredRecords =
+    mediaFilter === 'photo'
+      ? sorted.filter((r) => Boolean(r.image))
+      : mediaFilter === 'voice'
+        ? sorted.filter((r) => Boolean(r.audio))
+        : sorted;
 
   const equipLabel = equipmentLabel(currentJob?.equipment);
   const jobTitle = currentJob
@@ -104,7 +130,7 @@ export default function WorkLogView({
   // Group entries by local date (newest day first)
   const grouped = [];
   const byDay = new Map();
-  for (const rec of sorted) {
+  for (const rec of filteredRecords) {
     const day = localDate(rec.time);
     if (!byDay.has(day)) {
       const bucket = { day, items: [] };
@@ -196,9 +222,70 @@ export default function WorkLogView({
         </div>
       )}
 
+      <input
+        ref={quickPhotoRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="fn-hidden-file"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={handleQuickPhotoPicked}
+      />
+
+      {sorted.length > 0 && (
+        <div className="wl-filter-bar">
+          <div className="wl-filter-pills" role="tablist">
+            {[
+              ['all', t('filterAll')],
+              ['photo', t('filterPhoto')],
+              ['voice', t('filterVoice')],
+            ].map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={`wl-filter-pill${mediaFilter === key ? ' is-active' : ''}`}
+                onClick={() => setMediaFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="wl-quick-shoot">
+            <button
+              type="button"
+              className="wl-mini-shoot"
+              aria-label={t('homeCapturePhoto')}
+              onClick={() => quickPhotoRef.current?.click()}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                <circle cx="12" cy="13" r="4" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="wl-mini-shoot"
+              aria-label={t('launcherTileVoice')}
+              onClick={() => onNewEntry?.('voice')}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="9" y="2" width="6" height="11" rx="3" />
+                <path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      )}
+
       {sorted.length === 0 ? (
         <div className="empty-state">
           <p>{t('noEntries')}</p>
+        </div>
+      ) : filteredRecords.length === 0 ? (
+        <div className="empty-state">
+          <p>{t('noFilteredEntries')}</p>
         </div>
       ) : (
         grouped.map(({ day, items }) => (
@@ -224,7 +311,7 @@ export default function WorkLogView({
       <button
         type="button"
         className="fab-extended"
-        onClick={onNewEntry}
+        onClick={() => onNewEntry?.()}
       >
         <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 5v14M5 12h14" />

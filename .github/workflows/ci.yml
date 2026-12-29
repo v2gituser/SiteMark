@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Verify Service Worker precache injection
+        run: |
+          test -f dist/sw.js
+          ! grep -q "__CACHE_NAME__" dist/sw.js
+          ! grep -q "/\*__PRECACHE_URLS__\*/\[\]" dist/sw.js
+          grep -q "/index.html" dist/sw.js

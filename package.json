@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "description": "现场维修日志 / AI Field Service Log — offline-first React MVP",
   "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "bin": {
     "sitemark": "./agent/cli.js"
   },

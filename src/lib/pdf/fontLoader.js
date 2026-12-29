@@ -1,14 +1,12 @@
 /**
- * Lazy CJK font loader for PDF export (Phase 0).
+ * Lazy CJK font loader for PDF export.
  *
- * Latin-only reports use the built-in Helvetica (zero download). The first
- * time a report contains CJK text, a self-hosted font is fetched once and kept
- * in the Cache API so later exports work offline. Self-hosted on purpose:
- * no external CDNs (project rule).
- *
- * TODO(phase-0): add the font file at public/fonts/NotoSansSC-Regular.otf
- *   (OFL licensed; pdf-lib/fontkit needs TTF/OTF, not WOFF2). Consider a
- *   pre-subset GB2312 + common-symbols build (~1–2 MB) instead of the full face.
+ * Latin-only reports use the built-in Helvetica (zero download). When a report
+ * contains CJK text, the bundled OFL font at `public/fonts/NotoSansSC-Regular.ttf`
+ * is loaded:
+ *   - On Capacitor Android: served directly from the local APK bundle offline.
+ *   - On Web PWA: fetched once and persisted in `sitemark-fonts-v3` (preserved
+ *     across Service Worker updates in `public/sw.js`).
  */
 
 export const CJK_FONT_URL = '/fonts/NotoSansSC-Regular.ttf';

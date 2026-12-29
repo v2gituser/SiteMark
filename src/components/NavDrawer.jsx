@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { createTranslator } from '../lib/i18n.js';
+import { BrandLockup } from './BrandMark.jsx';
 
 export default function NavDrawer({
   open,
@@ -39,10 +40,10 @@ export default function NavDrawer({
         aria-hidden={!open}
       >
         <div className="drawer-header">
-          <div>
-            <div className="drawer-title">{t('appTitle')}</div>
-            <div className="drawer-sub">v0.1.0</div>
-          </div>
+          <BrandLockup
+            size={32}
+            subtitle={lang === 'zh' ? '现场日志 · v0.1.0' : 'Field Log · v0.1.0'}
+          />
           <button
             type="button"
             className="icon-btn"
@@ -56,6 +57,18 @@ export default function NavDrawer({
         </div>
 
         <nav className="drawer-list">
+          <button
+            type="button"
+            className={`drawer-item${activeView === 'home' ? ' active' : ''}`}
+            aria-current={activeView === 'home' ? 'page' : undefined}
+            onClick={() => handleSelect('home')}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 9.5 12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" />
+            </svg>
+            <span>{t('navHome')}</span>
+          </button>
+
           {tabs.map(([key, label, icon]) => (
             <button
               key={key}

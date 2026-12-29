@@ -221,18 +221,30 @@ export async function createRepo() {
     pdf_pending = false,
     lang = 'en',
     watermark = null,
+    filename = '',
+    job_title = '',
   }) {
     const existing = await tx(db, [STORES.reports], 'readonly', (t) =>
       reqP(t.objectStore(STORES.reports).index('job_id').getAll(job_id))
     );
+    const confirmedOnly = existing.filter((r) => !r.local_only);
     const version =
-      existing.reduce((max, r) => Math.max(max, Number(r.version) || 0), 0) + 1;
+      confirmedOnly.reduce((max, r) => Math.max(max, Number(r.version) || 0), 0) + 1;
     const now = new Date().toISOString();
+    const slug = String(log?.job?.date || 'report').replace(/[^\w-]+/g, '-');
     const reportRow = {
       id: `rep-${makeId()}`,
       job_id,
       org_id,
       version,
+      kind: 'confirmed',
+      local_only: false,
+      filename: filename || `sitemark-${slug}-v${version}.pdf`,
+      job_title:
+        job_title ||
+        [log?.job?.date, log?.job?.customer, log?.job?.site].filter(Boolean).join(' · ') ||
+        slug,
+      size_bytes: pdf_blob?.size || 0,
       log,
       confirmed_at: log?.confirmed_at || now,
       confirmed_by: log?.confirmed_by || '',
@@ -268,6 +280,7 @@ export async function createRepo() {
       store.put({
         ...existing,
         pdf_blob: pdfBlob,
+        size_bytes: pdfBlob?.size || existing.size_bytes || 0,
         pdf_sha256: sha256,
         pdf_pending: false,
       });
@@ -285,7 +298,54 @@ export async function createRepo() {
     const all = await tx(db, [STORES.reports], 'readonly', (t) =>
       reqP(t.objectStore(STORES.reports).getAll())
     );
-    return all.filter((r) => r.pdf_pending === true);
+    return all.filter((r) => r.pdf_pending === true && !r.local_only);
+  }
+
+  async function saveLocalPdfLog({
+    job_id = null,
+    job_title = '',
+    filename = 'sitemark-worklog.pdf',
+    pdf_blob = null,
+    entry_count = 0,
+  }) {
+    const now = new Date().toISOString();
+    const row = {
+      id: `pdf-${makeId()}`,
+      job_id: job_id || 'unassigned',
+      version: null,
+      kind: 'worklog',
+      local_only: true,
+      filename,
+      job_title: job_title || filename,
+      entry_count,
+      size_bytes: pdf_blob?.size || 0,
+      pdf_blob,
+      pdf_pending: false,
+      created_at: now,
+      device_id: deviceId,
+    };
+    await tx(db, [STORES.reports], 'readwrite', async (t) => {
+      const store = t.objectStore(STORES.reports);
+      store.put(row);
+      const all = await reqP(store.getAll());
+      const localDrafts = all
+        .filter((r) => r.local_only)
+        .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+      for (const stale of localDrafts.slice(25)) {
+        store.delete(stale.id);
+      }
+    });
+    return row;
+  }
+
+  async function deleteLocalPdfLog(reportId) {
+    await tx(db, [STORES.reports], 'readwrite', async (t) => {
+      const store = t.objectStore(STORES.reports);
+      const existing = await reqP(store.get(reportId));
+      if (existing && existing.local_only) {
+        store.delete(reportId);
+      }
+    });
   }
 
   /**
@@ -633,11 +693,17 @@ export async function createRepo() {
     saveReportVersion,
     attachReportPdf,
     listPendingPdfReports,
+    saveLocalPdfLog,
+    deleteLocalPdfLog,
     listReports: (jobId) =>
       tx(db, [STORES.reports], 'readonly', (t) =>
         jobId
           ? reqP(t.objectStore(STORES.reports).index('job_id').getAll(jobId))
           : reqP(t.objectStore(STORES.reports).getAll())
+      ).then((rows) =>
+        rows
+          .slice()
+          .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
       ),
 
     loadSnapshot,

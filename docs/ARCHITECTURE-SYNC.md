@@ -1,90 +1,116 @@
-# Cloud Sync, Login & PDF — Architecture Skeleton
+# Cloud Sync, Login, Connectivity & PDF — Architecture & Runbook
 
-Status: **Phase 0, 1, 2 & 3 implemented** (wired into `App.jsx`, `ExportReportView.jsx`, `SettingsView.jsx`, Supabase migrations, and Edge Functions). Cloud sync & company features remain optional and completely inert unless `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` are configured.
+Status: **Implemented and hardened through Migration `0006`**. Cloud sync, organizations, webhooks, REST API, and Remote MCP remain completely optional and inert unless `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` are configured.
 
-## Decisions
+## Key Design Decisions
 
 | Topic | Decision | Why |
 |---|---|---|
-| Login | Optional. Signed-out = full offline app (current behaviour) | Offline capture is the core value; project rule: no runtime network requirement |
-| Backend | **Supabase** (Auth + Postgres + RLS + Storage + Edge Functions) | Google/Microsoft OAuth + email OTP now, SAML SSO later; RLS gives per-company isolation; self-hostable for strict customers |
-| Sync | Local-first: IndexedDB is the source of truth, outbox queue, per-row last-writer-wins, tombstones | Records are append-mostly so conflicts are rare; sync never blocks capture |
-| PDF | Client-side `pdf-lib`, CJK font lazily cached | Works offline; same bytes uploaded to server (sha256) |
-| Company systems | Signed webhooks + read-only REST API with org API keys | Generic; avoids building per-customer connectors up front |
-| Swap-ability | UI → repo → sync engine → `SyncAdapter` interface | Supabase can be replaced without touching UI |
+| Login | Optional. Signed-out = full offline app | Offline capture is the core value; zero runtime network requirement |
+| Backend | **Supabase** (Auth + Postgres + RLS + Storage + Vault + Edge Functions) | Email OTP, Google/Microsoft OAuth, SAML SSO; RLS enforces multi-tenant isolation; self-hostable |
+| Sync | Local-first IndexedDB v2 + atomic outbox + LWW RPCs + tombstones + dead-letter quarantine | Capture never blocks; poisoned ops isolate per row and quarantine at 8 attempts; composite `(server_updated_at, id)` cursors prevent boundary skips |
+| Media sync | Two-way Storage upload, `record.media[].path` propagation, automatic remote download, remote delete on purge | Multi-device photo/audio evidence stays consistent without leaking deleted files |
+| PDF | Client-side `pdf-lib` with emoji/glyph sanitization + deferred retry on offline font failure + atomic server version RPC (`create_confirmed_report`) | Works offline; concurrent confirmations assign `v1`, `v2` without collision |
+| Connectivity | HMAC-SHA256 webhooks (11 formats) with SSRF/DNS/redirect guards + scoped two-way REST API + scope-enforced Remote MCP | Integrates with chat bots, PM/ERP tools, n8n/Zapier, and cloud AI agents |
 
-## File map
+## File Map
 
 ```text
-src/lib/db/schema.js            IndexedDB v2 stores (jobs, records, media, reports, outbox, meta) + v1 migration
-src/lib/db/repo.js              Repository API; every write stamps updated_at/device_id and enqueues outbox atomically
-src/lib/auth/authClient.js      Optional Supabase auth (email OTP, Google, Microsoft, SAML SSO); lazy SDK import
-src/lib/org/orgClient.js        Organizations, invites, roles, API keys, webhooks, and supervisor review queue
-src/lib/sync/syncAdapter.js     SyncAdapter contract + noopAdapter
-src/lib/sync/supabaseAdapter.js Supabase push/pull (LWW RPCs), media upload, and confirmed report PDF upload
-src/lib/sync/syncEngine.js      Outbox push (jobs, records, media, reports), cursor pull, LWW conflict resolution, retry backoff
-src/lib/pdf/pdfReport.js        buildWorkLogPdf / downloadPdf / sharePdf / sha256Hex
-src/lib/pdf/fontLoader.js       Lazy CJK font fetch (`public/fonts/NotoSansSC-Regular.ttf`) + Cache API
-src/lib/integrations/enterpriseAdapters.js  SAP PM, IBM Maximo, and ServiceNow webhook payload adapters
-supabase/migrations/0001_init.sql                  Tables, RLS, LWW RPCs, storage buckets/policies
-supabase/migrations/0002_phase2_org_and_review.sql Org invites/RPCs, supervisor review queue, AI usage limits, webhook formats
-supabase/functions/ai-refine         Server-side AI refinement with per-user rate limiting (no client API key)
-supabase/functions/dispatch-webhook  HMAC-signed report.confirmed webhooks + retries + SAP PM / Maximo / ServiceNow formats
-supabase/functions/api               Paginated read-only REST API for company systems
-supabase/functions/mcp               Remote Streamable HTTP MCP endpoint authenticated by org API keys
-.env.example                         Client + server configuration
+src/lib/db/schema.js                  IndexedDB v2 stores (jobs, records, media, reports, outbox, meta) + v1 migration
+src/lib/db/repo.js                    Repository API; tombstones (incl. purged hard-deletes), media path sync, pending-PDF queue, outbox quarantine
+src/lib/auth/authClient.js            Optional Supabase auth (email OTP, Google, Microsoft, SAML SSO); lazy SDK import
+src/lib/org/orgClient.js              Organizations, hashed invites, roles, scoped API keys, webhooks, and supervisor review queue
+src/lib/sync/syncAdapter.js           SyncAdapter contract + noopAdapter
+src/lib/sync/supabaseAdapter.js       Supabase LWW RPC push, composite keyset pull, media upload/download/delete, atomic report upload RPC
+src/lib/sync/syncEngine.js            Per-row isolated outbox push, media download on pull, pending-PDF retry, backoff & quarantine reporting
+src/lib/pdf/pdfReport.js              buildWorkLogPdf / sanitizeTextForPdfFont / downloadPdf / sharePdf / sha256Hex
+src/lib/pdf/fontLoader.js             CJK font loader (`public/fonts/NotoSansSC-Regular.ttf`, preserved in `sitemark-fonts-v3` on Web; bundled in Android APK)
+src/lib/native/platform.js            Capacitor 9 native share & filesystem bridge (PDF, CSV, Markdown, JSON, photos)
+src/lib/integrations/enterpriseAdapters.js  11 webhook formats (sitemark, teams, slack, feishu, dingtalk, wecom, sap_pm, maximo, servicenow, procore, smartsheet) + strict SSRF guard
+supabase/migrations/0001_init.sql                          Core tables, RLS, LWW RPCs, storage buckets
+supabase/migrations/0002_phase2_org_and_review.sql         Org invites/RPCs, supervisor review queue, AI usage limits, org storage read
+supabase/migrations/0003_connectivity_and_automation.sql   Webhook deliveries v2, 11 formats, scoped API keys, assigned jobs, org_archives
+supabase/migrations/0004_security_and_assigned_sync.sql    Assigned technician record/sync access + invite email check & non-downgrade
+supabase/migrations/0005_sync_authz_and_secret_hardening.sql Supervisor job writes, mutable RPC cols, +5m clock clamp, hashed invite tokens, column-restricted webhook secret
+supabase/migrations/0006_report_version_rpc.sql            Atomic `create_confirmed_report` RPC with row-level job lock
+supabase/functions/ai-refine          Server-side AI refinement (4,000-char entry cap, daily per-user quota, no client key)
+supabase/functions/dispatch-webhook   Fail-closed HMAC-SHA256 webhook dispatcher (11 formats, DNS/IP/redirect SSRF guard, retry_failed)
+supabase/functions/archive-pdf        Fail-closed Vault-backed SharePoint/OneDrive & Google Drive PDF archiver
+supabase/functions/api                Scoped two-way REST API (composite keyset cursors, input validation, idempotent external_id)
+supabase/functions/mcp                Scope-enforced Remote MCP Streamable HTTP endpoint
+.env.example                          Client & server environment template
 ```
 
-## Sync flow
+## Sync Flow
 
 ```mermaid
 sequenceDiagram
   participant UI
-  participant Repo as Repo (IndexedDB)
-  participant Engine as Sync engine
-  participant SB as Supabase
-  UI->>Repo: putRecord() (works offline)
-  Repo->>Repo: same tx: row + outbox op
+  participant Repo as Repo (IndexedDB v2)
+  participant Engine as Sync Engine
+  participant SB as Supabase (Postgres + Storage)
+
+  UI->>Repo: serialized persist() -> saveSnapshot()
+  Repo->>Repo: same tx: rows + tombstones + outbox ops
   Note over Engine: online / app visible / every 30s
-  Engine->>Repo: peekOutbox()
-  Engine->>SB: upsert rows (RLS: owner only)
-  SB-->>Engine: ok
-  Engine->>Repo: ackOutbox()
-  Engine->>SB: select where server_updated_at > cursor
-  Engine->>Repo: applyRemote(rows, resolveConflict)
+  Engine->>Repo: peekReadyOutbox(100) [skips backoff & quarantined]
+  Engine->>SB: sync_upsert_jobs / sync_upsert_records (per-row fallback on error)
+  Engine->>SB: uploadMedia / deleteMedia -> markMediaUploaded updates record.media[].path
+  Engine->>SB: uploadReport -> create_confirmed_report() (atomic server version)
+  Engine->>Repo: ackOutbox() or bumpOutboxAttempts() (quarantine at 8)
+  Engine->>SB: pullRows() via composite (server_updated_at, id) cursor
+  Engine->>Repo: applyRemote(LWW) + downloadMedia() for missing remote blobs
 ```
 
-## TODO checklist
+## Cloud Deployment Runbook
 
-### Phase 0 — local foundation (no backend)
-- [x] `migrateFromV1()` in `schema.js` (single transaction, legacy DB kept as fallback)
-- [x] Repo: trash/restore, media blobs, immutable report versions
-- [x] Switch `App.jsx` from `storage.js` to repo; keep save-error banner + retry
-- [x] Update `agentEngine.js` / MCP to the new record shape (`media` array, `updated_at`)
-- [x] PDF: remaining sections (key items, readings/parts, photos), add `public/fonts/NotoSansSC-Regular.ttf`
-- [x] Export view: "Download PDF" / "Share PDF" buttons (+ i18n keys in both `zh` and `en`)
-
-### Phase 1 — login + personal sync
-- [x] Settings → Account section (shown only when `isCloudConfigured()`)
-- [x] Sync status chip (idle / syncing / offline / error / pending count)
-- [x] Server-side LWW RPCs (`sync_upsert_*`), media upload ops, retry/backoff
-- [x] Sign-out flow that never discards unsynced outbox rows
-
-### Phase 2 — company
-- [x] Organizations, invites, roles (technician / supervisor / admin)
-- [x] Confirmed report upload (log + PDF + sha256) → webhook dispatch
-- [x] API key management UI; `api` function pagination
-- [x] Point `aiRefiner.js` at `functions/ai-refine`; remove `VITE_AI_REFINE_KEY`
-
-### Phase 3
-- [x] SAML SSO by email domain, supervisor review queue, remote MCP endpoint, SAP PM / Maximo / ServiceNow adapters
-
-## Local setup (when starting Phase 1)
-
+### 1. Apply Migrations in Order
 ```bash
-npx supabase init            # once
-npx supabase start           # local stack (Docker)
-npx supabase db reset        # applies supabase/migrations
-cp .env.example .env.local   # fill VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY
-npx supabase functions serve
+npx supabase db push
+# Or locally:
+npx supabase start
+npx supabase db reset   # runs 0001 -> 0006 in lexical order
 ```
+
+### 2. Configure Mandatory Server Secrets
+`dispatch-webhook` and `archive-pdf` **fail closed (`HTTP 500`)** if `WEBHOOK_DISPATCH_SECRET` is unset.
+```bash
+npx supabase secrets set \
+  WEBHOOK_DISPATCH_SECRET="$(openssl rand -hex 32)" \
+  LLM_API_KEY="sk-..." \
+  LLM_MODEL="gpt-4o-mini" \
+  LLM_API_URL="https://api.openai.com/v1/chat/completions"
+
+# Optional (only if using Vault-backed archive-pdf for SharePoint / Google Drive):
+npx supabase secrets set \
+  MS_OAUTH_CLIENT_ID="..." MS_OAUTH_CLIENT_SECRET="..." \
+  GOOGLE_OAUTH_CLIENT_ID="..." GOOGLE_OAUTH_CLIENT_SECRET="..."
+```
+
+### 3. Deploy Edge Functions
+```bash
+npx supabase functions deploy ai-refine
+npx supabase functions deploy api --no-verify-jwt
+npx supabase functions deploy mcp --no-verify-jwt
+npx supabase functions deploy dispatch-webhook --no-verify-jwt
+npx supabase functions deploy archive-pdf --no-verify-jwt
+```
+> `--no-verify-jwt` is used on API-key and Database-Webhook functions because they authenticate via `Authorization: Bearer smk_...` or `X-Webhook-Secret` (mode 1 `send_test` in `dispatch-webhook` verifies the caller's Supabase user JWT directly).
+
+### 4. Configure Database Webhooks & Retry Cron
+In **Supabase Dashboard → Database → Webhooks**, add header `X-Webhook-Secret: <WEBHOOK_DISPATCH_SECRET>` on each trigger:
+1. **`reports` `INSERT`** → `POST /functions/v1/dispatch-webhook` (`report.confirmed` & `issue.flagged`)
+2. **`reports` `UPDATE`** (include `old_record`) → `POST /functions/v1/dispatch-webhook` (`report.reviewed`)
+3. **`jobs` `INSERT`** → `POST /functions/v1/dispatch-webhook` (`job.created`)
+4. **`reports` `INSERT`** (optional cloud archiving) → `POST /functions/v1/archive-pdf`
+
+Schedule failed webhook retries every 2–5 minutes (`pg_cron` or external scheduler):
+```bash
+curl -X POST "https://<project-ref>.supabase.co/functions/v1/dispatch-webhook" \
+  -H "Content-Type: application/json" \
+  -H "X-Webhook-Secret: $WEBHOOK_DISPATCH_SECRET" \
+  -d '{"action":"retry_failed"}'
+```
+
+### 5. Provision Vault Secrets for `org_archives` (Optional)
+Store an OAuth refresh token in Supabase Vault (`vault.create_secret('<refresh_token>', 'org_<id>_gdrive')`) and insert the returned UUID into `public.org_archives(org_id, provider, root_folder_id, vault_secret_id)`.

@@ -578,3 +578,38 @@ test('Batch 3 (#5): deferred pending-PDF report stays out of outbox until PDF at
   const queued = await repo.peekOutbox(100);
   assert.ok(queued.some((o) => o.entity === 'reports' && o.entity_id === rep.id));
 });
+
+test('local PDF history logs draft PDFs without bumping confirmed report version or queuing outbox', async () => {
+  const repo = await createRepo();
+  const existing = await repo.peekOutbox(500);
+  if (existing.length) await repo.ackOutbox(existing.map((o) => o.seq));
+
+  const draft = await repo.saveLocalPdfLog({
+    job_id: 'job-pdf-hist',
+    job_title: '2026-12-26 · Plant B',
+    filename: 'sitemark-worklog-2026-12-26.pdf',
+    pdf_blob: new Blob(['%PDF-draft'], { type: 'application/pdf' }),
+    entry_count: 3,
+  });
+
+  assert.equal(draft.local_only, true);
+  assert.equal((await repo.peekOutbox(100)).length, 0, 'Local PDF log must not enqueue sync outbox');
+
+  const confirmed = await repo.saveReportVersion({
+    job_id: 'job-pdf-hist',
+    org_id: null,
+    log: { job_id: 'job-pdf-hist', job: { date: '2026-12-26' }, confirmed_at: '2026-12-26T10:00:00Z' },
+    pdf_blob: new Blob(['%PDF-confirmed'], { type: 'application/pdf' }),
+    sha256: 'deadbeef',
+  });
+  assert.equal(confirmed.version, 1, 'Local draft PDF must not increment confirmed report version');
+
+  const history = await repo.listReports('job-pdf-hist');
+  assert.equal(history.length, 2);
+
+  await repo.deleteLocalPdfLog(draft.id);
+  await repo.deleteLocalPdfLog(confirmed.id); // confirmed must remain immutable
+  const afterDelete = await repo.listReports('job-pdf-hist');
+  assert.equal(afterDelete.length, 1);
+  assert.equal(afterDelete[0].id, confirmed.id);
+});

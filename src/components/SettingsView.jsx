@@ -184,14 +184,23 @@ export default function SettingsView({
     executeRestore(mode);
   };
 
-  const themeOptions = [
-    { id: 'ocean', label: t('themeOcean'), color: '#005883' },
-    { id: 'graphite', label: t('themeGraphite'), color: '#1e293b' },
-    { id: 'emerald', label: t('themeEmerald'), color: '#0f766e' },
-    { id: 'amber', label: t('themeAmber'), color: '#b45309' },
-    { id: 'midnight', label: t('themeMidnight'), color: '#0b1120' },
+  const lightThemeOptions = [
+    { id: 'ocean', label: t('themeOcean'), bg: '#f2f5f9', accent: '#005883' },
+    { id: 'graphite', label: t('themeGraphite'), bg: '#f4f4f5', accent: '#1e293b' },
+    { id: 'emerald', label: t('themeEmerald'), bg: '#f2f7f6', accent: '#0f766e' },
+    { id: 'amber', label: t('themeAmber'), bg: '#f7f5f2', accent: '#b45309' },
+    { id: 'indigo', label: t('themeIndigo'), bg: '#f4f4fa', accent: '#4338ca' },
+    { id: 'crimson', label: t('themeCrimson'), bg: '#faf4f4', accent: '#b91c1c' },
+    { id: 'sage', label: t('themeSage'), bg: '#f5f7f2', accent: '#3f6212' },
   ];
-  const currentThemeColor = themeOptions.find((o) => o.id === theme)?.color || '#005883';
+  const darkThemeOptions = [
+    { id: 'midnight', label: t('themeMidnight'), bg: '#0b1120', accent: '#38bdf8' },
+    { id: 'obsidian', label: t('themeObsidian'), bg: '#0e0f12', accent: '#f59e0b' },
+    { id: 'forest', label: t('themeForest'), bg: '#0a1412', accent: '#34d399' },
+  ];
+  const allThemeOptions = [...lightThemeOptions, ...darkThemeOptions];
+  const activeThemeOpt =
+    allThemeOptions.find((o) => o.id === theme) || lightThemeOptions[0];
   const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0];
   const profileTypeLabel = (type) => {
     if (type === 'company') return t('profileTypeCompany');
@@ -239,7 +248,9 @@ export default function SettingsView({
           <div className="theme-select-wrap">
             <span
               className="theme-dot-inline"
-              style={{ background: currentThemeColor }}
+              style={{
+                background: `linear-gradient(135deg, ${activeThemeOpt.bg} 50%, ${activeThemeOpt.accent} 50%)`,
+              }}
               aria-hidden="true"
             />
             <select
@@ -247,14 +258,24 @@ export default function SettingsView({
               value={theme}
               onChange={(e) => onSelectTheme?.(e.target.value)}
             >
-              {themeOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
+              <optgroup label={t('themeGroupLight')}>
+                {lightThemeOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={t('themeGroupDark')}>
+                {darkThemeOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </optgroup>
             </select>
           </div>
         </label>
+        <p className="muted-line">{t('themeHint')}</p>
 
         <label
           className="field-label"

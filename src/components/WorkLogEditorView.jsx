@@ -11,6 +11,8 @@ import { isNativePlatform, saveNativeFile } from '../lib/native/platform.js';
 
 export default function WorkLogEditorView({
   initialRecord = null,
+  initialMode = null,
+  initialPhotoFile = null,
   currentJob = null,
   watermark = null,
   lang = 'en',
@@ -28,8 +30,10 @@ export default function WorkLogEditorView({
   const [note, setNote] = useState(initialRecord?.text || '');
   const [tags, setTags] = useState(initialRecord?.tags || []);
   const [photoData, setPhotoData] = useState(initialRecord?.image || null);
-  const [photoFile, setPhotoFile] = useState(null);
-  const [photoPreviewURL, setPhotoPreviewURL] = useState(null);
+  const [photoFile, setPhotoFile] = useState(initialPhotoFile || null);
+  const [photoPreviewURL, setPhotoPreviewURL] = useState(() =>
+    initialPhotoFile ? URL.createObjectURL(initialPhotoFile) : null
+  );
   const [photoWatermarkEnabled, setPhotoWatermarkEnabled] = useState(
     typeof initialRecord?.watermark_enabled === 'boolean'
       ? initialRecord.watermark_enabled
@@ -41,6 +45,8 @@ export default function WorkLogEditorView({
   const [audioData, setAudioData] = useState(initialRecord?.audio || null);
   const [recState, setRecState] = useState('');
   const [isRecording, setIsRecording] = useState(false);
+  const [recSeconds, setRecSeconds] = useState(0);
+  const [waveLevels, setWaveLevels] = useState([0.36, 0.64, 0.48, 0.88, 0.52, 0.7, 0.38]);
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState('');
   const [gps, setGps] = useState(initialRecord?.gps || null);
@@ -48,6 +54,8 @@ export default function WorkLogEditorView({
   const [createdAt] = useState(() => initialRecord?.time || new Date().toISOString());
 
   const fileInputRef = useRef(null);
+  const noteInputRef = useRef(null);
+  const initialActionRanRef = useRef(false);
   const recorderRef = useRef(null);
   const streamRef = useRef(null);
   const recognitionRef = useRef(null);
@@ -55,14 +63,33 @@ export default function WorkLogEditorView({
   const maxTimerRef = useRef(null);
   const chunksRef = useRef([]);
   const startingVoiceRef = useRef(false);
+  const autoSaveOnStopRef = useRef(false);
+  const audioCtxRef = useRef(null);
+  const waveRafRef = useRef(null);
   const mountedRef = useRef(true);
   const baseNoteRef = useRef('');
   const noteRef = useRef(note);
   noteRef.current = note;
 
+  const stopAudioMeter = () => {
+    if (waveRafRef.current) {
+      cancelAnimationFrame(waveRafRef.current);
+      waveRafRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      try {
+        audioCtxRef.current.close();
+      } catch (_) {
+        // ignore
+      }
+      audioCtxRef.current = null;
+    }
+  };
+
   const stopVoiceHardware = () => {
     clearInterval(timerRef.current);
     clearTimeout(maxTimerRef.current);
+    stopAudioMeter();
     try {
       recognitionRef.current?.stop();
     } catch (_) {
@@ -83,6 +110,7 @@ export default function WorkLogEditorView({
       streamRef.current = null;
     }
     startingVoiceRef.current = false;
+    autoSaveOnStopRef.current = false;
   };
 
   useEffect(() => {
@@ -112,6 +140,16 @@ export default function WorkLogEditorView({
 
   useEffect(() => {
     mountedRef.current = true;
+    if (!isEditing && !initialActionRanRef.current) {
+      initialActionRanRef.current = true;
+      if (initialMode === 'note') {
+        setTimeout(() => noteInputRef.current?.focus(), 40);
+      } else if (initialMode === 'voice') {
+        setTimeout(() => toggleVoice(), 60);
+      } else if (initialMode === 'photo' && !initialPhotoFile) {
+        setTimeout(() => fileInputRef.current?.click(), 40);
+      }
+    }
     return () => {
       mountedRef.current = false;
       stopVoiceHardware();
@@ -184,16 +222,118 @@ export default function WorkLogEditorView({
     });
   };
 
-  const toggleVoice = () => {
+  const submitEntry = async ({ overrideAudio, overrideNote } = {}) => {
+    const finalAudio = overrideAudio !== undefined ? overrideAudio : audioData;
+    const finalNote = overrideNote !== undefined ? overrideNote : noteRef.current;
+    const hasImage = Boolean(photoFile || photoData);
+    if (!String(finalNote || '').trim() && !hasImage && !finalAudio) {
+      setLocalError(t('emptyEntryError'));
+      return;
+    }
+    setSaving(true);
+    setLocalError('');
+    try {
+      const image = photoFile ? await compressImage(photoFile, lang) : photoData;
+      const ok = await onSave({
+        id: initialRecord?.id || null,
+        text: finalNote,
+        image,
+        audio: finalAudio,
+        gps,
+        tags,
+        watermark_enabled: photoWatermarkEnabled,
+        watermark_text: photoWatermarkText.trim(),
+      });
+      if (!ok) {
+        setSaving(false);
+      }
+    } catch (e) {
+      setLocalError(`${t('recordFailed')}: ${e.message}`);
+      setSaving(false);
+    }
+  };
+
+  const startLiveWaveMeter = (stream) => {
+    stopAudioMeter();
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try {
+      const ctx = new AC();
+      audioCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.72;
+      source.connect(analyser);
+      const bins = new Uint8Array(analyser.frequencyBinCount);
+      const bandIdx = [1, 2, 4, 6, 8, 11, 14];
+      let lastTick = 0;
+
+      const tick = (ts) => {
+        if (!mountedRef.current || !audioCtxRef.current) return;
+        if (ts - lastTick > 75) {
+          lastTick = ts;
+          analyser.getByteFrequencyData(bins);
+          const sum = bandIdx.reduce((acc, idx) => acc + (bins[idx] || 0), 0);
+          if (sum > 28) {
+            setWaveLevels(
+              bandIdx.map((idx) => Math.max(0.24, Math.min(1, (bins[idx] || 0) / 205)))
+            );
+          } else {
+            // Gentle organic idle breathing when room is quiet
+            const phase = ts / 240;
+            setWaveLevels(
+              bandIdx.map((_, i) =>
+                Number((0.32 + 0.24 * Math.abs(Math.sin(phase + i * 0.65))).toFixed(2))
+              )
+            );
+          }
+        }
+        waveRafRef.current = requestAnimationFrame(tick);
+      };
+      waveRafRef.current = requestAnimationFrame(tick);
+    } catch (_) {
+      // CSS fallback animation still runs cleanly
+    }
+  };
+
+  const stopVoiceAndMaybeSave = (shouldSave = false) => {
+    autoSaveOnStopRef.current = shouldSave;
     if (recorderRef.current?.state === 'recording') {
-      recorderRef.current.stop();
       try {
         recognitionRef.current?.stop();
       } catch (_) {
         // ignore
       }
+      clearInterval(timerRef.current);
       clearTimeout(maxTimerRef.current);
+      stopAudioMeter();
+      recorderRef.current.stop();
       setIsRecording(false);
+      return;
+    }
+    stopVoiceHardware();
+    setIsRecording(false);
+    if (shouldSave) {
+      submitEntry();
+    }
+  };
+
+  const cancelVoiceRecording = () => {
+    const restoreText = baseNoteRef.current || '';
+    stopVoiceHardware();
+    setIsRecording(false);
+    setRecSeconds(0);
+    setRecState('');
+    setNote(restoreText);
+    if (initialMode === 'voice' && !isEditing && !restoreText && !photoFile && !photoData) {
+      onCancel?.();
+    }
+  };
+
+  const toggleVoice = () => {
+    if (recorderRef.current?.state === 'recording') {
+      stopVoiceAndMaybeSave(false);
       return;
     }
     if (startingVoiceRef.current) return;
@@ -203,7 +343,9 @@ export default function WorkLogEditorView({
     }
 
     startingVoiceRef.current = true;
+    autoSaveOnStopRef.current = false;
     baseNoteRef.current = noteRef.current || '';
+    setRecSeconds(0);
 
     navigator.mediaDevices
       .getUserMedia({ audio: true })
@@ -220,8 +362,11 @@ export default function WorkLogEditorView({
 
         recorder.ondataavailable = (e) => chunksRef.current.push(e.data);
         recorder.onstop = async () => {
+          const shouldAutoSave = autoSaveOnStopRef.current;
+          autoSaveOnStopRef.current = false;
           clearInterval(timerRef.current);
           clearTimeout(maxTimerRef.current);
+          stopAudioMeter();
           stream.getTracks().forEach((track) => track.stop());
           if (streamRef.current === stream) streamRef.current = null;
           if (!mountedRef.current) return;
@@ -237,15 +382,19 @@ export default function WorkLogEditorView({
           setAudioData(dataUrl);
           setIsRecording(false);
           setRecState(t('audioReady'));
+          if (shouldAutoSave) {
+            submitEntry({ overrideAudio: dataUrl, overrideNote: noteRef.current });
+          }
         };
 
         recorder.start();
         setIsRecording(true);
+        startLiveWaveMeter(stream);
         const started = Date.now();
         timerRef.current = setInterval(() => {
-          setRecState(
-            t('recordingSeconds', { seconds: Math.floor((Date.now() - started) / 1000) })
-          );
+          const elapsed = Math.floor((Date.now() - started) / 1000);
+          setRecSeconds(elapsed);
+          setRecState(t('recordingSeconds', { seconds: elapsed }));
         }, 500);
         maxTimerRef.current = setTimeout(() => {
           if (recorderRef.current?.state === 'recording') {
@@ -298,34 +447,7 @@ export default function WorkLogEditorView({
       });
   };
 
-  const handleSave = async () => {
-    const hasImage = Boolean(photoFile || photoData);
-    if (!note.trim() && !hasImage && !audioData) {
-      setLocalError(t('emptyEntryError'));
-      return;
-    }
-    setSaving(true);
-    setLocalError('');
-    try {
-      const image = photoFile ? await compressImage(photoFile, lang) : photoData;
-      const ok = await onSave({
-        id: initialRecord?.id || null,
-        text: note,
-        image,
-        audio: audioData,
-        gps,
-        tags,
-        watermark_enabled: photoWatermarkEnabled,
-        watermark_text: photoWatermarkText.trim(),
-      });
-      if (!ok) {
-        setSaving(false);
-      }
-    } catch (e) {
-      setLocalError(`${t('recordFailed')}: ${e.message}`);
-      setSaving(false);
-    }
-  };
+  const handleSave = () => submitEntry();
 
   const previewSrc = photoPreviewURL || photoData;
   const displayError = localError || saveError;
@@ -550,6 +672,7 @@ export default function WorkLogEditorView({
         )}
 
         <textarea
+          ref={noteInputRef}
           className="note-input editor-note"
           rows={6}
           value={note}
@@ -596,6 +719,77 @@ export default function WorkLogEditorView({
           )}
         </div>
       </main>
+
+      {isRecording && (
+        <div
+          className="voice-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('voiceOverlayBadge')}
+        >
+          <div className="voice-overlay-top">
+            <span className="voice-rec-pill">
+              <span className="voice-rec-dot" aria-hidden="true" />
+              <span>{t('voiceOverlayBadge')}</span>
+            </span>
+            {currentJob && (
+              <div className="voice-overlay-job">
+                {[currentJob.customer, currentJob.site].filter(Boolean).join(' • ') ||
+                  currentJob.date}
+              </div>
+            )}
+          </div>
+
+          <div className="voice-overlay-center">
+            <div className="voice-waveform" aria-hidden="true">
+              {waveLevels.map((lvl, idx) => (
+                <span
+                  key={idx}
+                  className={`voice-wave-bar${idx === 3 ? ' is-center' : ''}`}
+                  style={{ '--wave-scale': lvl }}
+                />
+              ))}
+            </div>
+
+            <div className="voice-timer">
+              {`${String(Math.floor(recSeconds / 60)).padStart(2, '0')}:${String(
+                recSeconds % 60
+              ).padStart(2, '0')}`}
+            </div>
+
+            <div className="voice-live-transcript">
+              {note.trim() ? note : t('voiceListeningHint')}
+            </div>
+          </div>
+
+          <div className="voice-overlay-actions">
+            <button
+              type="button"
+              className="voice-stop-save-btn"
+              onClick={() => stopVoiceAndMaybeSave(true)}
+            >
+              <span className="voice-stop-sq" aria-hidden="true" />
+              <span>{t('voiceStopAndSaveBtn')}</span>
+            </button>
+
+            <button
+              type="button"
+              className="voice-stop-edit-btn"
+              onClick={() => stopVoiceAndMaybeSave(false)}
+            >
+              {t('voiceStopAndEditBtn')}
+            </button>
+
+            <button
+              type="button"
+              className="voice-cancel-btn"
+              onClick={cancelVoiceRecording}
+            >
+              {t('cancelBtn')}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
