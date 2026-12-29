@@ -11,52 +11,12 @@
         android:scaleX="0.72"
         android:scaleY="0.72">
 
-        <!-- Field reticle corner brackets -->
+        <!-- Symmetric 5-line waveform (short -> long -> medium -> long -> short) -->
         <path
             android:fillColor="#00000000"
-            android:pathData="M26,44 V32 A6,6 0 0,1 32,26 H44"
-            android:strokeAlpha="0.6"
+            android:pathData="M32,55.75 V72.25 M48,31.75 V96.25 M64,44.75 V83.25 M80,31.75 V96.25 M96,55.75 V72.25"
             android:strokeColor="#FFFFFFFF"
             android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:strokeWidth="7" />
-        <path
-            android:fillColor="#00000000"
-            android:pathData="M84,26 H96 A6,6 0 0,1 102,32 V44"
-            android:strokeAlpha="0.6"
-            android:strokeColor="#FFFFFFFF"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:strokeWidth="7" />
-        <path
-            android:fillColor="#00000000"
-            android:pathData="M102,84 V96 A6,6 0 0,1 96,102 H84"
-            android:strokeAlpha="0.6"
-            android:strokeColor="#FFFFFFFF"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:strokeWidth="7" />
-        <path
-            android:fillColor="#00000000"
-            android:pathData="M44,102 H32 A6,6 0 0,1 26,96 V84"
-            android:strokeAlpha="0.6"
-            android:strokeColor="#FFFFFFFF"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:strokeWidth="7" />
-
-        <!-- Field datum dot -->
-        <path
-            android:fillColor="#FF38BDF8"
-            android:pathData="M43,38 A5,5 0 1,1 42.99,38 Z" />
-
-        <!-- Verified mark stroke -->
-        <path
-            android:fillColor="#00000000"
-            android:pathData="M40,66 L56,82 L88,46"
-            android:strokeColor="#FFFFFFFF"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:strokeWidth="12" />
+            android:strokeWidth="7.5" />
     </group>
 </vector>

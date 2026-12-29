@@ -153,7 +153,7 @@ export default function HomeView({
         </div>
 
         <div className="fn-header-right">
-          <BrandLockup size={26} compact />
+          <BrandLockup size={28} compact />
         </div>
       </header>
 

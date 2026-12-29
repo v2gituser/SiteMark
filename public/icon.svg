@@ -15,17 +15,12 @@
   <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#sm-bg)"/>
   <rect x="4" y="4" width="120" height="60" rx="28" fill="url(#sm-glow)"/>
 
-  <!-- Precision field reticle / viewfinder corner brackets -->
-  <g stroke="#FFFFFF" stroke-opacity="0.58" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M26 44V32a6 6 0 0 1 6-6h12"/>
-    <path d="M84 26h12a6 6 0 0 1 6 6v12"/>
-    <path d="M102 84v12a6 6 0 0 1-6 6H84"/>
-    <path d="M44 102H32a6 6 0 0 1-6-6V84"/>
+  <!-- Symmetric 5-line waveform (short -> long -> medium -> long -> short) -->
+  <g stroke="#FFFFFF" stroke-width="7.5" stroke-linecap="round">
+    <line x1="32" y1="55.75" x2="32" y2="72.25"/>
+    <line x1="48" y1="31.75" x2="48" y2="96.25"/>
+    <line x1="64" y1="44.75" x2="64" y2="83.25"/>
+    <line x1="80" y1="31.75" x2="80" y2="96.25"/>
+    <line x1="96" y1="55.75" x2="96" y2="72.25"/>
   </g>
-
-  <!-- Field datum dot -->
-  <circle cx="43" cy="43" r="5" fill="#38BDF8"/>
-
-  <!-- Verified mark stroke -->
-  <path d="M40 66l16 16 32-36" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

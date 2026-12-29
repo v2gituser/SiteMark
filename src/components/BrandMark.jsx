@@ -25,40 +25,25 @@ export function BrandMark({ size = 28, className = '' }) {
         fill="var(--md-on-primary)"
         fillOpacity="0.12"
       />
+      {/* Symmetric 5-line waveform (short -> long -> medium -> long -> short) */}
       <g
-        fill="none"
         stroke="var(--md-on-primary)"
-        strokeOpacity="0.58"
-        strokeWidth="7"
+        strokeWidth="7.5"
         strokeLinecap="round"
-        strokeLinejoin="round"
+        fill="none"
       >
-        <path d="M26 44V32a6 6 0 0 1 6-6h12" />
-        <path d="M84 26h12a6 6 0 0 1 6 6v12" />
-        <path d="M102 84v12a6 6 0 0 1-6 6H84" />
-        <path d="M44 102H32a6 6 0 0 1-6-6V84" />
+        <line x1="32" y1="55.75" x2="32" y2="72.25" />
+        <line x1="48" y1="31.75" x2="48" y2="96.25" />
+        <line x1="64" y1="44.75" x2="64" y2="83.25" />
+        <line x1="80" y1="31.75" x2="80" y2="96.25" />
+        <line x1="96" y1="55.75" x2="96" y2="72.25" />
       </g>
-      <circle
-        cx="43"
-        cy="43"
-        r="5"
-        fill="var(--md-on-primary)"
-        fillOpacity="0.82"
-      />
-      <path
-        d="M40 66l16 16 32-36"
-        fill="none"
-        stroke="var(--md-on-primary)"
-        strokeWidth="12"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
     </svg>
   );
 }
 
 export function BrandLockup({
-  size = 26,
+  size = 28,
   subtitle = '',
   compact = false,
   className = '',

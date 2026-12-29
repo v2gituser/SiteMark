@@ -1513,7 +1513,7 @@ export default function App() {
             aria-label={t('navHome')}
             onClick={() => setView('home')}
           >
-            <BrandLockup size={26} compact />
+            <BrandLockup size={28} compact />
           </button>
         </header>
       )}
